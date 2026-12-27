@@ -31,6 +31,9 @@ _legacy_blobs/
 _legacy_etl_logs/
 _legacy_tmp/
 
+# ---- 本地只读盘点/方案分析文档（不入库）----
+docs/
+
 # ---- 工具与系统 ----
 .idea/
 .vscode/

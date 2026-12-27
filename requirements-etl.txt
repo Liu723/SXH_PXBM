@@ -1,0 +1,3 @@
+# 老库镜像 ETL 专用依赖（仅在本机跑 apps/legacy 的 legacy_etl 时需要）
+# 刻意不进 requirements.txt：生产服务器不连 Oracle，避免引入多余依赖
+oracledb==26.2.0

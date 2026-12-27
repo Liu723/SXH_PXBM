@@ -26,6 +26,7 @@ SXH_PXBM/
 ├── deploy/
 │   └── gunicorn.conf.py       # 3 worker，绑 127.0.0.1:8081
 ├── requirements.txt           # 依赖锁版本
+├── requirements-etl.txt       # ETL 额外依赖（oracledb，仅本机跑 ETL 时装）
 ├── .env.example               # 环境变量模板（复制成 .env，.env 不入 Git）
 └── .gitignore
 ```
@@ -76,6 +77,8 @@ python -m venv .venv
 ```
 
 Linux / macOS 用 `source .venv/bin/activate` 后 `pip install -r requirements.txt`。
+
+跑老库镜像 ETL（`manage.py legacy_etl`）需额外安装 `requirements-etl.txt`：`pip install -r requirements-etl.txt`。该文件只有 `oracledb`，刻意不并入 `requirements.txt`，生产不装。
 
 ### 3. 配环境
 
