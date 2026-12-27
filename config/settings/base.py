@@ -108,8 +108,7 @@ DATABASES = {
         "ATOMIC_REQUESTS": False,
         "OPTIONS": {
             "charset": "utf8mb4",
-            # 显式收紧 sql_mode，防静默截断；排序规则跟随实例默认，不手写 COLLATE
-            "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+            # 排序规则与 sql_mode 均跟随 RDS 实例默认，连接侧不再下发 init_command
             "isolation_level": "read committed",
         },
         "TEST": {
