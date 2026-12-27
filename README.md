@@ -47,7 +47,7 @@ SXH_PXBM/
 | `DB_CONN_MAX_AGE` | 连接复用秒数 | `60` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | 生产 CSRF 白名单，逗号分隔 | 空 |
 
-连接参数已在 `base.py` 固定：`charset=utf8mb4`、`SET sql_mode='STRICT_TRANS_TABLES'`、`isolation_level=read committed`、`USE_TZ=True`（库内存 UTC，展示 `Asia/Shanghai`）。排序规则跟随实例默认，代码里不写 `COLLATE`。
+连接参数已在 `base.py` 固定：`charset=utf8mb4`、`isolation_level=read committed`、`USE_TZ=True`（库内存 UTC，展示 `Asia/Shanghai`）。**`sql_mode` 与排序规则均跟随 RDS 实例默认，连接侧不再下发 `init_command`**——实例已含 `STRICT_TRANS_TABLES` / `ONLY_FULL_GROUP_BY` 等 6 项，应用覆盖反而会丢掉保护（M1 实测）。代码里不写 `COLLATE`。
 
 ## 本地启动（Windows / macOS / Linux 通用）
 
@@ -122,7 +122,7 @@ gunicorn -c deploy/gunicorn.conf.py config.wsgi:application   # 127.0.0.1:8081
 ```
 
 - nginx `:8080` 反代到 `127.0.0.1:8081`；旧系统保留 `8082` 供回滚。
-- 连接数预算：3 worker × 每 worker ≤5 + 异步池 ≤20（RDS 为共享实例）。
+- 连接数预算：`3 worker × 2 线程 = 6` + 异步池 2 + 运维 2 = **10 条，硬上限 20**（RDS 为共享实例）；改 `workers/threads` 后 `manage.py check` 会用 `platform.E001` 校验是否超限。
 - 服务器只拉 tag，不拉分支；`git describe --tags` 记入发布日志。
 
 ## 分支与提交

@@ -120,6 +120,19 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --------------------------------------------------------------------------
+# 数据库连接预算（方案 §3.3：RDS 为共享实例，本系统硬上限 20 条）
+# --------------------------------------------------------------------------
+# 计划占用 = workers × threads（每线程最多 1 条，CONN_MAX_AGE 复用）
+#          + 异步任务池 + 运维/隧道预留
+GUNICORN_WORKERS = env_int("GUNICORN_WORKERS", 3)
+GUNICORN_THREADS = env_int("GUNICORN_THREADS", 2)
+ASYNC_POOL_CONNECTIONS = env_int("ASYNC_POOL_CONNECTIONS", 2)
+OPS_RESERVED_CONNECTIONS = env_int("OPS_RESERVED_CONNECTIONS", 2)
+DB_CONN_BUDGET = env_int("DB_CONN_BUDGET", 20)
+# 默认：3×2 + 2 + 2 = 10，余下 10 条留给发布、迁移与排查。
+# 超限时 `manage.py check` 会报 platform.E001，CI 可直接拦下。
+
+# --------------------------------------------------------------------------
 # 账号与国际化
 # --------------------------------------------------------------------------
 AUTH_PASSWORD_VALIDATORS = [
