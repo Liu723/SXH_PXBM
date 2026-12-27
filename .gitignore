@@ -26,6 +26,11 @@ logs/
 *.sqlite3
 local_settings.py
 
+# ---- 老库 ETL 本地产物（仅本地，不入库）----
+_legacy_blobs/
+_legacy_etl_logs/
+_legacy_tmp/
+
 # ---- 工具与系统 ----
 .idea/
 .vscode/

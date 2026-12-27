@@ -1,0 +1,8 @@
+from django.apps import AppConfig
+
+
+class LegacyConfig(AppConfig):
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "apps.legacy"
+    label = "legacy"
+    verbose_name = "老库归档"

@@ -58,6 +58,8 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # 业务应用：按方案 §2.1 逐模块追加
     "apps.platform",
+    # 老库归档与镜像 ETL（只读 Oracle -> legacy_* staging），见方案 §4.8
+    "apps.legacy",
 ]
 
 MIDDLEWARE = [
