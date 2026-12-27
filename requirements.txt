@@ -1,0 +1,17 @@
+# SXH_PXBM 运行时依赖（版本锁定，升级需单独评审）
+# 环境：Python 3.10+；MySQL 8.0.11+（RDS rm-bp1493yge6578brt0）
+# Django 5.2 为 LTS，锁定 5.2.x 补丁线
+Django==5.2.20
+
+# 纯 Python MySQL 驱动（替代 mysqlclient，部署省事）
+PyMySQL==1.2.4
+
+# MySQL 8.0 caching_sha2_password 认证必需，缺失会报
+# "cryptography package is required for sha256_password or caching_sha2_password auth methods"
+cryptography==51.0.1
+
+# 读取本地 .env（服务器上用系统环境变量注入，不读 .env）
+python-dotenv==1.2.5
+
+# 仅生产（Linux）使用：gunicorn 3 worker 绑 127.0.0.1:8081
+gunicorn==27.0.1

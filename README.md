@@ -1,1 +1,132 @@
-# SXH_PXBM
+# SXH_PXBM 培训报名系统
+
+浙江省工程建设质量管理协会培训报名系统的重构工程。当前为 **M1-3 工程骨架**：可启动、可连库、可冒烟，业务模块按方案 §2.1 逐个追加。
+
+- 方案依据：《培训报名系统重构方案-V1.1》§3（RDS 接入）、§8（代码托管与工程流程）
+- 技术栈：**Django 5.2 LTS** + **MySQL 8.0（阿里云 RDS `rm-bp1493yge6578brt0`）**，驱动走 **PyMySQL + cryptography**
+- 运行时：Python 3.10+（已验证 3.14），无前端构建链，静态文件原生
+
+## 目录结构
+
+```
+SXH_PXBM/
+├── manage.py                  # 入口，默认 config.settings.dev
+├── config/
+│   ├── __init__.py            # 注册 PyMySQL 为 MySQLdb
+│   ├── settings/
+│   │   ├── base.py            # 公共配置；数据库全部读环境变量
+│   │   ├── dev.py             # 本地开发（DEBUG=True）
+│   │   └── prod.py            # 生产（缺 SECRET_KEY/DB_PASSWORD 直接启动失败）
+│   ├── urls.py                # 根路由：admin + platform
+│   ├── wsgi.py / asgi.py
+├── apps/
+│   └── platform/              # 平台基础：健康检查（后续 region/账号/审计落这里）
+│       ├── views.py           # /healthz、/healthz/live
+│       └── urls.py
+├── deploy/
+│   └── gunicorn.conf.py       # 3 worker，绑 127.0.0.1:8081
+├── requirements.txt           # 依赖锁版本
+├── .env.example               # 环境变量模板（复制成 .env，.env 不入 Git）
+└── .gitignore
+```
+
+后续按方案追加 `catalog / enrollment / theory / zkz / promise / assess / certificate / archive / compat / bridge / ops`，均放在 `apps/` 下。
+
+## 环境变量
+
+| 变量 | 说明 | 本地默认 |
+|---|---|---|
+| `DJANGO_SETTINGS_MODULE` | 配置模块 | `config.settings.dev` |
+| `DJANGO_SECRET_KEY` | SECRET_KEY（生产必填） | 开发占位值 |
+| `DJANGO_ALLOWED_HOSTS` | 逗号分隔（生产必填） | `127.0.0.1,localhost` |
+| `DB_HOST` | 数据库地址 | `127.0.0.1` |
+| `DB_PORT` | 数据库端口 | `13306`（SSH 隧道） |
+| `DB_NAME` | 库名 | `.env.example` 里填演练库 `sxh_pxbm_rehearsal` |
+| `DB_USER` | 账号 | `pxbm_app` |
+| `DB_PASSWORD` | 口令（**绝不入库**） | 空 |
+| `DB_CONN_MAX_AGE` | 连接复用秒数 | `60` |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | 生产 CSRF 白名单，逗号分隔 | 空 |
+
+连接参数已在 `base.py` 固定：`charset=utf8mb4`、`SET sql_mode='STRICT_TRANS_TABLES'`、`isolation_level=read committed`、`USE_TZ=True`（库内存 UTC，展示 `Asia/Shanghai`）。排序规则跟随实例默认，代码里不写 `COLLATE`。
+
+## 本地启动（Windows / macOS / Linux 通用）
+
+### 1. 起 SSH 隧道
+
+RDS 未开外网地址，本地必须经省协会跳板转发：
+
+```bash
+ssh -N -L 13306:rm-bp1493yge6578brt0.mysql.rds.aliyuncs.com:3306 root@121.43.210.193
+```
+
+保持该终端常开；验证（只读，不写任何数据）：
+
+```bash
+mysql -h 127.0.0.1 -P 13306 -u pxbm_app -p -e "SELECT 1;"
+```
+
+> 端口被占用时改隧道本地端口，并同步改 `.env` 里的 `DB_PORT`。隧道只做本机端口转发，**不改 RDS 白名单、不开公网**。
+
+### 2. 装依赖
+
+```powershell
+cd E:\AI\SXH_PXBM
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Linux / macOS 用 `source .venv/bin/activate` 后 `pip install -r requirements.txt`。
+
+### 3. 配环境
+
+```powershell
+Copy-Item .env.example .env
+# 打开 .env，填 DB_PASSWORD；DB_NAME 本地保持演练库，不要填生产库 sxh_pxbm
+```
+
+### 4. 启动
+
+```powershell
+.\.venv\Scripts\python.exe manage.py check --database default
+.\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+```
+
+浏览器访问 `http://127.0.0.1:8000/healthz`：
+
+- 200 且 `{"status":"ok","checks":{"db":"ok"}}`：Django 与 RDS 链路都通
+- 503 且 `checks.db` 有错误类型：Django 正常、数据库不可用（多为隧道没起或口令错）
+
+## 迁移红线（重要）
+
+- **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。
+- 本地/演练统一用 `sxh_pxbm_rehearsal` 或本地 Docker MySQL 8；每次演练必须能从零重建。
+- 首次需要建表时：`python manage.py migrate` 前先 `python manage.py migrate --plan` 确认目标库；`showmigrations` 核对。
+- 冒烟探针（方案 M1-7）只在演练库建/删临时表，结束即删。
+
+## 健康检查
+
+| 端点 | 用途 | 依赖 |
+|---|---|---|
+| `GET /healthz/live` | 存活探针 | 无 |
+| `GET /healthz` | 就绪探针 | MySQL（后续扩展 Redis / OSS） |
+
+## 生产部署要点
+
+```bash
+export DJANGO_SETTINGS_MODULE=config.settings.prod
+export DJANGO_SECRET_KEY=...   DJANGO_ALLOWED_HOSTS=...
+export DB_HOST=rm-bp1493yge6578brt0.mysql.rds.aliyuncs.com DB_PORT=3306
+export DB_NAME=sxh_pxbm DB_USER=pxbm_app DB_PASSWORD=...
+python manage.py collectstatic --noinput
+gunicorn -c deploy/gunicorn.conf.py config.wsgi:application   # 127.0.0.1:8081
+```
+
+- nginx `:8080` 反代到 `127.0.0.1:8081`；旧系统保留 `8082` 供回滚。
+- 连接数预算：3 worker × 每 worker ≤5 + 异步池 ≤20（RDS 为共享实例）。
+- 服务器只拉 tag，不拉分支；`git describe --tags` 记入发布日志。
+
+## 分支与提交
+
+- 分支：`main`（只接受 PR）/ `develop`（集成）/ `feat|fix/<模块>-<简述>` / `hotfix/<简述>`
+- 提交信息：`<type>: <模块>-<一句话说明>`，`type ∈ feat|fix|refactor|test|docs|chore|perf`
+- 迁移文件与对应功能同一提交；单次提交 ≤800 行（ETL 除外）
