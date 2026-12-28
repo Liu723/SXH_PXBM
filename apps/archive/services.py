@@ -4,7 +4,8 @@
 - 查询侧只碰 `legacy_certificate`（约 8 万行 + 索引），不在页面请求里扫 staging 的 JSON；
 - 构建侧一次性扫三代来源（HGZ_INFO / SGZ_DY_HI+PAGE1~4 / PXZ_INFO）与两张台账，
   全部为只读 SELECT，只写本库读模型表；
-- 三代证号号段互不相通，唯一键是 (cert_generation, cert_no)；同代内重复号只保留最新一条；
+- 三代证号号段互不相通，唯一键是 (cert_generation, cert_no, id_card)；
+  老库存在不同人共用同一证号，故只在「同代+同证号+同身份证」时才去重；
 - 日期、`null` 字面量等脏值统一在这里收敛，模板与导出不再做兼容。
 """
 
@@ -16,7 +17,7 @@ import logging
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import QuerySet
+from django.db.models import Count, QuerySet
 from django.utils import timezone
 
 from apps.archive.models import LegacyCertificate as Model
@@ -234,8 +235,8 @@ def build_hgz_legacy(area_names: dict[str, str]) -> list[Model]:
     for rowid, payload in _rows(HGZ_SQL):
         p = _load_json(payload)
         fields = _base_fields(Model.GEN_HGZ_LEGACY, "HGZ_INFO", str(rowid), p)
-        cert_no = clean(p.get("HGZ_BH"))
-        if not cert_no or not fields["person_name"]:
+        cert_no = clean(p.get("HGZ_BH")) or f"HGZ_INFO#{rowid}"
+        if not fields["person_name"]:
             continue
         if not fields["region_name"]:
             fields["region_name"] = area_names.get(fields["region_code"], "")
@@ -319,7 +320,7 @@ def build_sgz(area_names: dict[str, str], man_index: dict[str, dict]) -> list[Mo
     page3_by_person = by_person(SGZ_P3_SQL)
     page4_by_person = by_person(SGZ_P4_SQL)
 
-    agg: dict[str, dict] = {}
+    agg: dict[tuple[str, str], dict] = {}
     for hi, rowid in hi_rows:
         biz_id = clean(hi.get("ID")).upper()
         p1 = page1.get(biz_id)
@@ -345,10 +346,12 @@ def build_sgz(area_names: dict[str, str], man_index: dict[str, dict]) -> list[Mo
         stamp = parse_datetime(hi.get("DY_T")) if printed else None
         issue_date = parse_cn_date(p1.get("FZRQ"))
 
-        entry = agg.get(cert_no)
+        # 老库存在不同人共用同一上岗证号：聚合键必须带身份证，否则会在这一步静默合并
+        agg_key = (cert_no, clean(p1.get("SFZHM")))
+        entry = agg.get(agg_key)
         if entry is None:
             entry = {"texts": [], "printed": False, "print_at": None, "cert": None, "subject": ""}
-            agg[cert_no] = entry
+            agg[agg_key] = entry
         entry["texts"].extend(texts)
         entry["subject"] = entry["subject"] or subject
         if printed:
@@ -455,10 +458,13 @@ def _infer_change_type(detail: str) -> str:
 # 构建入口
 # ---------------------------------------------------------------------------
 def _dedupe(certs: list[Model], stats: dict) -> list[Model]:
-    """同代内证号去重：保留发证日期更新的一条（同日取源 ROWID 较大者，保证可重入）。"""
-    kept: dict[tuple[str, str], Model] = {}
+    """同代同证号且同一人才去重：保留发证日期更新的一条（同日取源 ROWID 较大者）。
+
+    老库 `HGZ_BH`/`SGZ_BH` 存在不同人共用同一证号的情况，这些必须保留，不能按证号压掉。
+    """
+    kept: dict[tuple[str, str, str], Model] = {}
     for cert in certs:
-        key = (cert.cert_generation, cert.cert_no)
+        key = (cert.cert_generation, cert.cert_no, cert.id_card)
         current = kept.get(key)
         if current is None:
             kept[key] = cert
@@ -469,6 +475,33 @@ def _dedupe(certs: list[Model], stats: dict) -> list[Model]:
         if new_key > old_key:
             kept[key] = cert
     return list(kept.values())
+
+
+def shared_cert_keys(queryset=None) -> set[tuple[str, str]]:
+    """返回「同一代同一证号对应多个身份证」的 (cert_generation, cert_no) 集合。"""
+    rows = (
+        (queryset if queryset is not None else Model.objects.all())
+        .order_by()
+        .values("cert_generation", "cert_no")
+        .annotate(person_count=Count("id_card", distinct=True))
+        .filter(person_count__gt=1)
+    )
+    return {(row["cert_generation"], row["cert_no"]) for row in rows}
+
+
+def mark_shared_cert_numbers(items) -> None:
+    """给列表页当前页的记录标注 `is_shared`（证号在源库被多人共用）。"""
+    items = list(items)
+    if not items:
+        return
+    keys: set[tuple[str, str]] = set()
+    for generation in {item.cert_generation for item in items}:
+        numbers = [item.cert_no for item in items if item.cert_generation == generation]
+        keys |= shared_cert_keys(
+            Model.objects.filter(cert_generation=generation, cert_no__in=numbers)
+        )
+    for item in items:
+        item.is_shared = (item.cert_generation, item.cert_no) in keys
 
 
 def build(limit: int | None = None, batch_size: int = 500, progress=None) -> dict:

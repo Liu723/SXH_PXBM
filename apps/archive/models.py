@@ -106,8 +106,10 @@ class LegacyCertificate(models.Model):
         verbose_name_plural = "老证书（老库三代）"
         ordering = ["generation_rank", "-issue_date", "cert_no"]
         constraints = [
+            # 三代号段不跨代唯一；老库存在「不同人共用同一证号」，故同一人同证号才唯一
             models.UniqueConstraint(
-                fields=["cert_generation", "cert_no"], name="uniq_legacy_cert_gen_no"
+                fields=["cert_generation", "cert_no", "id_card"],
+                name="uniq_legacy_cert_gen_no_person",
             ),
             models.UniqueConstraint(
                 fields=["source_table", "source_rowid"], name="uniq_legacy_cert_source"

@@ -98,6 +98,7 @@
     .genbox label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--ink); white-space: nowrap; }
     .genbox input { accent-color: var(--brand); }
     .latest-strong { font-weight: 700; color: #0f172a; }
+    .shared-flag { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 3px; background: #fdf0d5; color: #8a5a00; border: 1px solid #f0d9a8; font-size: 11px; font-weight: 400; vertical-align: 1px; cursor: help; }
     .pager { display: flex; align-items: center; gap: 8px; padding: 14px 16px; flex-wrap: wrap; }
     .pager .info { color: var(--muted); font-size: 13px; margin-right: auto; }
     .pager a, .pager .current {
@@ -246,7 +247,10 @@
             <td>
               <span class="pill {% if cert.cert_generation == 'hgz_legacy' %}gen-hgz{% elif cert.cert_generation == 'sgz' %}gen-sgz{% else %}gen-pxz{% endif %}">{{ cert.get_cert_generation_display }}</span>
             </td>
-            <td class="mono {% if cert.is_latest %}latest-strong{% endif %}">{{ cert.cert_no }}</td>
+            <td class="mono {% if cert.is_latest %}latest-strong{% endif %}">
+              {{ cert.cert_no }}
+              {% if cert.is_shared %}<span class="shared-flag" title="该证号在源库存在多人共用（不同人同一证号，均已保留）">多人共用</span>{% endif %}
+            </td>
             <td>
               <div class="name {% if cert.is_latest %}latest-strong{% endif %}">{{ cert.person_name }}</div>
               <div class="sub">{{ cert.gender|default:"—" }}{% if cert.is_latest %} · 最新一代{% endif %}</div>

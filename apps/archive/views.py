@@ -22,12 +22,15 @@ from apps.archive.services import (
     filter_options,
     filtered_certs,
     mark_latest_generation,
+    mark_shared_cert_numbers,
+    shared_cert_keys,
 )
 
 PAGE_SIZE = 50
 EXPORT_COLUMNS = [
     ("证书版本", "cert_generation_label", 12),
     ("证书编号", "cert_no", 16),
+    ("证号共用", "shared_flag", 22),
     ("上岗证号", "work_cert_no", 12),
     ("地区", "region_name", 10),
     ("单位名称", "org_name", 34),
@@ -51,6 +54,7 @@ def cert_list(request):
     queryset = filtered_certs(params)
     page = Paginator(queryset, PAGE_SIZE).get_page(params.get("page") or 1)
     mark_latest_generation(queryset, page.object_list)
+    mark_shared_cert_numbers(page.object_list)
 
     # 分页/导出链接要带上除 page 以外的全部筛选条件（gen 为多选）
     preserved = [
@@ -132,6 +136,7 @@ def cert_export(request):
 
     rows = queryset[:EXPORT_LIMIT].iterator(chunk_size=1000)
     split_by_region = clean(request.GET.get("split")) == "region"
+    shared = shared_cert_keys(queryset)
 
     workbook = Workbook()
     sheet = workbook.active
@@ -155,6 +160,13 @@ def cert_export(request):
         for _, field, _ in EXPORT_COLUMNS:
             if field == "cert_generation_label":
                 values.append(cert.get_cert_generation_display())
+                continue
+            if field == "shared_flag":
+                values.append(
+                    "该证号在源库存在多人共用"
+                    if (cert.cert_generation, cert.cert_no) in shared
+                    else ""
+                )
                 continue
             value = getattr(cert, field)
             if field in {"issue_date", "renew_date"}:
