@@ -14,7 +14,14 @@ from typing import Iterable
 from django.conf import settings
 from xml.sax.saxutils import escape as _xml_escape
 
-from apps.compat.rules import EMPTY_RESULT_MESSAGE, INNER_XML_DECLARATION, SUCCESS_CODE
+from apps.compat.rules import (
+    EMPTY_RESULT_MESSAGE,
+    INNER_XML_DECLARATION,
+    INNER_XML_ROOT,
+    LIST_ROOT,
+    SUCCESS_CODE,
+    SUCCESS_RET_CODE,
+)
 
 
 def inner_encoding() -> str:
@@ -27,13 +34,14 @@ def inner_xml_mode() -> str:
 
 def build_inner_xml(
     *,
+    root: str = INNER_XML_ROOT,
     code: str = SUCCESS_CODE,
     fields: Iterable[tuple[str, object]] | None = None,
     declaration: bool = True,
 ) -> str:
     """拼内层 XML 文本（未转义）。`fields` 保序输出，规则见模块 docstring。"""
     parts = [INNER_XML_DECLARATION] if declaration else []
-    parts.append("<xml>")
+    parts.append(f"<{root}>")
     parts.append(f"<code>{_xml_escape(code)}</code>")
     for name, value in fields or ():
         if isinstance(value, (list, tuple)):
@@ -42,13 +50,54 @@ def build_inner_xml(
             parts.append(f"<{name}>None</{name}>")
         else:
             parts.append(f"<{name}>{_xml_escape(str(value))}</{name}>")
-    parts.append("</xml>")
+    parts.append(f"</{root}>")
     return "".join(parts)
 
 
 def build_empty_inner_xml(message: str = EMPTY_RESULT_MESSAGE) -> str:
     """占位空结果：`code=err` + `msg`（与 golden G03 同形）。"""
     return build_inner_xml(code="err", fields=[("msg", message)])
+
+
+MAN_FIELDS = ["xm", "xb", "age", "sgzBh", "sfzhm", "kms"]
+MAN_UNIT_FIELDS = ["dw", "fz"]
+
+
+def build_man_list_xml(*, mans: Iterable[dict], fzdw: str = "") -> str:
+    """列表类接口报文（golden G09/G10 同形）：
+
+    <response><retCode>ok</retCode><rec>N</rec>[<fzdw>..</fzdw>]<man>…</man></response>
+
+    `man` 内字段顺序固定：xm/xb/age/sgzBh/sfzhm/kms，按单位查询时止于此；
+    分页接口额外带 dw/fz（`man` 里带单位名与最近发证日期）。
+    """
+    mans = list(mans)
+    parts = [INNER_XML_DECLARATION, f"<{LIST_ROOT}>"]
+    parts.append(f"<retCode>{SUCCESS_RET_CODE}</retCode>")
+    parts.append(f"<rec>{len(mans)}</rec>")
+    if fzdw:
+        parts.append(f"<fzdw>{_xml_escape(fzdw)}</fzdw>")
+    for man in mans:
+        parts.append("<man>")
+        for name in MAN_FIELDS:
+            # 缺值按老报文输出空元素（golden G09 第二人 kms 为空）
+            parts.append(f"<{name}>{_xml_escape(str(man.get(name) or ''))}</{name}>")
+        for name in MAN_UNIT_FIELDS:
+            if name in man:
+                parts.append(f"<{name}>{_xml_escape(str(man.get(name) or ''))}</{name}>")
+        parts.append("</man>")
+    parts.append(f"</{LIST_ROOT}>")
+    return "".join(parts)
+
+
+def build_list_error_xml(message: str) -> str:
+    """列表类接口失败报文（golden G08 同形）：retCode=error + rec=0 + msg。"""
+    return (
+        f"{INNER_XML_DECLARATION}<{LIST_ROOT}>"
+        f"<retCode>error</retCode><rec>0</rec>"
+        f"<msg>{_xml_escape(message)}</msg>"
+        f"</{LIST_ROOT}>"
+    )
 
 
 def encode_inner_bytes(text: str) -> bytes:

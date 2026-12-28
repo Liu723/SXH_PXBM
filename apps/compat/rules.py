@@ -65,3 +65,9 @@ SUCCESS_RET_CODE = RETURN_CODE_FIELDS["retCode"]["success"]
 EMPTY_RESULT_MESSAGE = "未查到该人员的合格证信息"
 INNER_XML_DECLARATION = '<?xml version="1.0" encoding="GBK"?>'
 INNER_XML_ROOT = "xml"
+
+# 列表类接口（getMansByDwmWithXml / getMansPage / getMansByPageIndex）的根元素与文案
+LIST_ROOT = "response"
+UNIT_NOT_FOUND_MESSAGE = "库中无此单位！"
+ISSUING_ORG = "浙江省建筑业管理局"  # 老报文 fzdw 固定值（golden G10）
+MANS_PAGE_SIZE = 200  # 老接口无 pageSize 入参，固定页大小（待按老源码确认）

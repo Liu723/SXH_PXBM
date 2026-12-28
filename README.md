@@ -182,6 +182,23 @@ Copy-Item .env.example .env
 
 其他需知情的口径：上岗证有 127 行因人员库 `MAN` 无该人（`MAN.ID` 未命中）改用 `PAGE1.ZH` 兜底证号与地区，未丢弃；培训证 64 行源数据姓名为空仍入模（列表显示空姓名）；源库姓名中带全角/半角填充空格（如「裘  雷」），按姓名模糊查询时需按原样输入或改用身份证。
 
+## 老系统 SOAP 兼容层（M3，进行中）
+
+单位端老客户端仍调用 `SgzData`，M3 用 spyne 复刻契约，端点：`POST /api/v1/association/soap`（无尾斜杠，`?wsdl` 可看契约）。
+
+| 方法 | 状态 | 数据源 |
+|---|---|---|
+| `getMansByDwmWithXml` | 已接 | 老库 `DW.NAME` → `MAN`（人员）+ `PXZ_INFO.KMM1`（科目） |
+| `getMansPage` | 已接 | 同上，按 `MAN.ID` 固定 200 人/页 |
+| `getMansByPageIndex` | 已接 | 同上，带 `fzdw` 与 `dw/fz` |
+| `manPxzAndKmsInfo` | **未接** | 需宜搭（承诺制/已考核、科目 A/B、手机号），老库无字段，当前返回空结果占位 |
+
+报文本体：外层 escape（不用 CDATA），内层 `encoding="GBK"`；人员类根元素 `<response>`（`retCode`/`rec`），人员证类根元素 `<xml>`（`code=ok|err`）。
+
+- golden 语料 `apps/compat/tests/golden/g01..g10` 由分析会话录制，**含脱敏样例，未入库**（`.git/info/exclude` 屏蔽），缺失时相关测试自动 skip
+- 逐字比对已打开 4 组：G03（空结果）、G08（单位不存在）、G09（按单位列表）、G10（分页）；其余 6 组等宜搭接入
+- 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。
