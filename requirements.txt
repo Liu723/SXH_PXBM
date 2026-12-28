@@ -13,5 +13,8 @@ cryptography==51.0.1
 # 读取本地 .env（服务器上用系统环境变量注入，不读 .env）
 python-dotenv==1.2.5
 
+# 老证书查询的 Excel 导出（xlsx 写入）
+openpyxl==3.1.5
+
 # 仅生产（Linux）使用：gunicorn 3 worker 绑 127.0.0.1:8081
 gunicorn==27.0.1

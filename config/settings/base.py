@@ -60,6 +60,8 @@ INSTALLED_APPS = [
     "apps.platform",
     # 老库归档与镜像 ETL（只读 Oracle -> legacy_* staging），见方案 §4.8
     "apps.legacy",
+    # 老证书只读查询（staging -> legacy_certificate 读模型），见方案 §4.4
+    "apps.archive",
 ]
 
 MIDDLEWARE = [
@@ -158,3 +160,6 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"] if (BASE_DIR / "static").is_dir() else []
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# 老库 BLOB 外置目录（ETL 的 --blob-dir），照片查询通道从这里读文件
+LEGACY_BLOB_DIR = Path(os.environ.get("LEGACY_BLOB_DIR", BASE_DIR / "_legacy_blobs"))

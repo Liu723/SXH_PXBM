@@ -20,9 +20,11 @@ SXH_PXBM/
 │   ├── urls.py                # 根路由：admin + platform
 │   ├── wsgi.py / asgi.py
 ├── apps/
-│   └── platform/              # 平台基础：健康检查（后续 region/账号/审计落这里）
-│       ├── views.py           # /healthz、/healthz/live
-│       └── urls.py
+│   ├── platform/              # 平台基础：健康检查（后续 region/账号/审计落这里）
+│   │   ├── views.py           # /healthz、/healthz/live
+│   │   └── urls.py
+│   ├── legacy/                # 老库镜像 ETL：legacy_row / legacy_blob / legacy_etl_state
+│   └── archive/               # 老证书只读查询：legacy_certificate 读模型 + 查询页 + 导出
 ├── deploy/
 │   └── gunicorn.conf.py       # 3 worker，绑 127.0.0.1:8081
 ├── requirements.txt           # 依赖锁版本
@@ -98,6 +100,30 @@ Copy-Item .env.example .env
 
 - 200 且 `{"status":"ok","checks":{"db":"ok"}}`：Django 与 RDS 链路都通
 - 503 且 `checks.db` 有错误类型：Django 正常、数据库不可用（多为隧道没起或口令错）
+
+## 老证书查询（M2）
+
+入口 `/archive/legacy-certs/`，**仅后台管理员**（`is_staff`，未登录跳 admin 登录），不对外。
+
+数据链路：`legacy_row`（源表 `PXZ_INFO`）+ `legacy_blob`（照片外置文件）→ 读模型 `legacy_certificate`。页面请求只查读模型（2.3 万行 + 索引），不在请求里扫 staging 的 JSON。
+
+构建读模型（**只在演练库/本地库执行**，命令会拒绝在 `sxh_pxbm` 上跑）：
+
+```powershell
+.\.venv\Scripts\python.exe manage.py legacy_cert_build              # 全量重建（先清空读模型）
+.\.venv\Scripts\python.exe manage.py legacy_cert_build --dry-run    # 只看来源行数
+.\.venv\Scripts\python.exe manage.py legacy_cert_build --limit 200  # 小样本试跑
+```
+
+能力与口径：
+
+- 筛选：地区、年度次、单位（模糊）、姓名（模糊）、身份证（模糊）、培训证流水号区间、变更类型、打印状态
+- 结果：照片缩略、姓名/性别、身份证、单位、地区、培训证号、上岗证号、流水号、年度次、发证/换证日期、专业类别、变更、打印
+- 导出：`导出 Excel` / `按地区分表导出`（xlsx，单次上限 5 万行）
+- 流水号 = `PXZ_INFO.XH`；年度次 = `YYYY_DJC`；专业类别 = `KMM1`；发证/换证 = `FZRQ`/`HZRQ`（中文日期）
+- 变更类型取变更导出台账（人员流动 / 单位整体变更 / 遗失补办），台账无记录但有 `CHANGE1..6` 文本时记「单位变更（历史）」
+- 打印状态取上岗证打印台账（按人员归并，已打印优先），无台账记「无记录」
+- **只查信息，不生成、不下载 PDF**；照片通过 `/archive/legacy-certs/<id>/photo/` 从 `LEGACY_BLOB_DIR` 读取（默认仓库下 `_legacy_blobs/`，可用环境变量覆盖）
 
 ## 迁移红线（重要）
 

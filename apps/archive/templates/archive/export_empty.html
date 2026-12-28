@@ -1,0 +1,24 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>导出提示 · 老证书查询</title>
+  <style>
+    body { margin: 0; background: #f6f7f9; color: #1f2937;
+      font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    .box { max-width: 480px; margin: 96px auto; background: #fff; border: 1px solid #e5e7eb;
+      border-radius: 8px; padding: 28px; text-align: center; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    p { color: #6b7280; margin: 0 0 18px; }
+    a { display: inline-block; padding: 8px 18px; border-radius: 6px; background: #1f3a5f;
+      color: #fff; text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>没有可导出的记录</h1>
+    <p>当前筛选条件命中 0 条，请调整条件后重试。</p>
+    <a href="{{ back_url }}">返回查询</a>
+  </div>
+</body>
+</html>
