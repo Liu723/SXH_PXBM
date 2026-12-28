@@ -1,28 +1,36 @@
 """SgzData 兼容服务：方法签名按老 WSDL 复刻，数据走 `adapters`。
 
-状态（M3 第二步）：
-- `getMansByDwmWithXml` / `getMansPage` / `getMansByPageIndex` → 已接老库 staging（只读）
-- `manPxzAndKmsInfo` → **未接数据源**：承诺制/已考核、科目 A/B 类别、手机号只在宜搭，
-  老库无对应字段；当前返回空结果占位（与 golden G03 同形），标注"未接生产"。
+状态（M3 第三步）：
+- `getMansByDwmWithXml` / `getMansPage` / `getMansByPageIndex` → 老库 staging（只读）
+- `manPxzAndKmsInfo` → 宜搭只读接口（承诺制/已考核、科目 A/B 类别、手机号只在宜搭），
+  科目判定复用 `apps.compat.kms`，与老生产 `views.py` 的分支顺序一致
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from spyne import Application, ServiceBase, Unicode, rpc
 from spyne.protocol.soap import Soap11
 from spyne.server.wsgi import WsgiApplication
 
 from apps.compat import rules
 from apps.compat.adapters import legacy as legacy_adapter
+from apps.compat.adapters import yida as yida_adapter
+from apps.compat.kms import build_kms
 from apps.compat.xml_envelope import (
     build_empty_inner_xml,
     build_list_error_xml,
     build_man_list_xml,
+    build_pxz_xml,
 )
 
 logger = logging.getLogger(__name__)
+
+UNAVAILABLE_MESSAGE = "服务暂不可用"
 
 
 def _safe(callable_, *args, **kwargs) -> str | None:
@@ -34,13 +42,51 @@ def _safe(callable_, *args, **kwargs) -> str | None:
         return None
 
 
+def _auth_ok(userid: str, password: str) -> bool:
+    """老客户端固定发 userid + 32 位 md5；口令只从环境变量注入，未配置则不通过。"""
+    expected_user = getattr(settings, "COMPAT_SOAP_USER", "")
+    expected_hash = getattr(settings, "COMPAT_SOAP_PASSWORD_HASH", "")
+    if not expected_user or not expected_hash:
+        return False
+    return userid == expected_user and password == expected_hash
+
+
+def _issue_date(timestamp) -> str | None:
+    """宜搭毫秒时间戳 -> 东八区 YYYY-MM-DD（与老服务 convert_js_timestamp_to_date 同口径）。"""
+    if not timestamp:
+        return None
+    return datetime.fromtimestamp(timestamp / 1000, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+
+
 class SgzData(ServiceBase):
     """老系统 `SgzData`，仅保留四个单位端在用的方法。"""
 
     @rpc(Unicode, Unicode, Unicode, _returns=Unicode)
     def manPxzAndKmsInfo(ctx, userid, password, sfzhm):
-        # 未接宜搭：先返回空结果占位，保持报文契约不变（标注未接生产）
-        return build_empty_inner_xml()
+        if not _auth_ok(userid, password):
+            return build_pxz_xml(code="err", fields=[("msg", rules.AUTH_FAILED_MESSAGE)])
+
+        try:
+            cert = yida_adapter.fetch_cert(sfzhm)
+        except Exception:  # noqa: BLE001 - 宜搭异常也要 200 + 内层 XML
+            logger.exception("compat 查询宜搭合格证失败")
+            return build_pxz_xml(code="err", fields=[("msg", UNAVAILABLE_MESSAGE)])
+
+        if not cert:
+            return build_empty_inner_xml()
+
+        person = _safe(yida_adapter.fetch_person, sfzhm) or {}
+        return build_pxz_xml(
+            fields=[
+                ("dwm", cert.get("dwm")),
+                ("pxzbh", cert.get("pxzbh")),
+                ("kms", build_kms(cert.get("kms_rows") or [])),
+                ("fzrq", _issue_date(cert.get("fzrq_ts"))),
+                ("xm", cert.get("xm")),
+                ("sfzhm", (sfzhm or "").strip()),
+                ("mtel", person.get("mtel", "-")),
+            ]
+        )
 
     @rpc(Unicode, _returns=Unicode)
     def getMansByDwmWithXml(ctx, dwm):

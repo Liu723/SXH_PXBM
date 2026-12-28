@@ -63,6 +63,30 @@ MAN_FIELDS = ["xm", "xb", "age", "sgzBh", "sfzhm", "kms"]
 MAN_UNIT_FIELDS = ["dw", "fz"]
 
 
+def build_pxz_xml(*, code: str = SUCCESS_CODE, fields: Iterable[tuple[str, object]] = ()) -> str:
+    """`manPxzAndKmsInfo` 内层报文：`kms` 是重复元素，其余字段保序输出。
+
+    `kms` 为空时不生成任何 `<kms>`（老报文不能出现 `<kms/>`）；某个科目字段缺值写 `None`。
+    """
+    from apps.compat.kms import KMS_FIELDS
+
+    parts = [INNER_XML_DECLARATION, f"<{INNER_XML_ROOT}>", f"<code>{_xml_escape(code)}</code>"]
+    for name, value in fields:
+        if name == "kms":
+            for km in value or []:
+                parts.append("<kms>")
+                for key in KMS_FIELDS:
+                    parts.append(f"<{key}>{_xml_escape(str(km.get(key)))}</{key}>")
+                parts.append("</kms>")
+            continue
+        if value is None:
+            parts.append(f"<{name}>None</{name}>")
+        else:
+            parts.append(f"<{name}>{_xml_escape(str(value))}</{name}>")
+    parts.append(f"</{INNER_XML_ROOT}>")
+    return "".join(parts)
+
+
 def build_man_list_xml(*, mans: Iterable[dict], fzdw: str = "") -> str:
     """列表类接口报文（golden G09/G10 同形）：
 

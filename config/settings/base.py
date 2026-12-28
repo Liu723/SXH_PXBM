@@ -173,3 +173,22 @@ INNER_XML_MODE = "escape"
 INNER_XML_ENCODING = "GBK"
 # 移动端对 HTTP 500 处理异常；置 True 时错误也以 200 + 内层 XML 返回（默认关闭）
 COMPAT_FIX_MTEL_500 = False
+
+# ---- 兼容层口令：老客户端固定发 userid + 32 位 md5，值只从环境变量注入 ----
+# 未配置时一律按「用户名或密码错误」拒绝，不做任何默认放行
+COMPAT_SOAP_USER = os.environ.get("COMPAT_SOAP_USER", "bjjs")
+COMPAT_SOAP_PASSWORD_HASH = os.environ.get("COMPAT_SOAP_PASSWORD_HASH", "")
+
+# ---- 宜搭只读数据源（manPxzAndKmsInfo 的科目/承诺制/手机号只在宜搭）----
+# 未配置齐时适配器直接报错，服务层降级成老口径错误报文，不影响其它三个方法
+COMPAT_YIDA_APP_KEY = os.environ.get("COMPAT_YIDA_APP_KEY", "")
+COMPAT_YIDA_APP_SECRET = os.environ.get("COMPAT_YIDA_APP_SECRET", "")
+COMPAT_YIDA_SYSTEM_TOKEN = os.environ.get("COMPAT_YIDA_SYSTEM_TOKEN", "")
+COMPAT_YIDA_APP_TYPE = os.environ.get("COMPAT_YIDA_APP_TYPE", "")
+COMPAT_YIDA_ADMIN_USER_ID = os.environ.get("COMPAT_YIDA_ADMIN_USER_ID", "276568491421414876")
+COMPAT_YIDA_FORM_CERT = os.environ.get(
+    "COMPAT_YIDA_FORM_CERT", "FORM-8D65B1A0B12A4407A83444F985E2688DL62O"
+)
+COMPAT_YIDA_FORM_PERSON = os.environ.get(
+    "COMPAT_YIDA_FORM_PERSON", "FORM-DEB49A5A5C8B4BD19115A1AA9F766963SIFX"
+)

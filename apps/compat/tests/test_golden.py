@@ -1,28 +1,32 @@
-"""M3 golden 回归测试：契约层 + 已接数据源的逐字比对。
+"""M3 golden 回归测试：契约层 + 逐字比对。
 
-golden 来源：`apps/compat/tests/golden/g01..g10`（分析会话自老生产 `views.py` 的 `dict_to_xml`
-与现网 WSDL 抽样，人名/单位/证件已脱敏）。
+golden 来源：`apps/compat/tests/golden/g01..g10`。其中 G01/G02/G05/G06/G07/G09 已于
+2026-12-29 从**线上老服务**实采真实回包重建（人名/身份证/手机号为真实值，仅本地保存，
+禁止入库）；G03/G08/G10 为口径样例；G04（双撤证整段跳过）在老库 3 万余条合格证里
+未扫到实例，保持占位并显式标注缺口。
 
-- 10 组全部校验「外层 escape + 内层可 GBK 解码 + 根元素/结果码合法」；
-- 逐字比对只对**已接数据源**的用例打开：G03（manPxz 空结果分支）、G08/G09/G10（老库列表类，
-  适配器在测试里回放 golden 行，不连库）；G01/G02/G04–G07 需宜搭数据，保持 skip 并列出缺口。
+- 全部用例校验「外层 escape + 内层可 GBK 解码 + 根元素/结果码合法」；
+- 逐字比对跑除 G04 以外的 9 组：manPxz 用 golden 里的 `adapter_stub`（真实宜搭子表行）
+  回放数据源；列表类用适配器回放 golden 里的 man 行，不连库、不联网。
 """
 
 from __future__ import annotations
 
 import json
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 from xml.sax.saxutils import escape as xml_escape
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from lxml import etree
 
 from apps.compat import rules
 from apps.compat.adapters import legacy as legacy_adapter
+from apps.compat.adapters import yida as yida_adapter
 
 GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
 
@@ -34,18 +38,24 @@ SOAP_ENVELOPE = """<?xml version="1.0" encoding="utf-8"?>
   </soapenv:Body>
 </soapenv:Envelope>"""
 
+# 测试口令：真实口令只在环境变量里，golden 与测试代码都不出现
+TEST_USER = "compat_test"
+TEST_PASSWORD = "compat_test"
+
 # 各方法的最小入参（真实口令/身份证禁止入库，这里用占位值）
 METHOD_ARGS = {
-    "manPxzAndKmsInfo": {"userid": "compat_test", "password": "compat_test", "sfzhm": "330106199001011234"},
+    "manPxzAndKmsInfo": {"userid": TEST_USER, "password": TEST_PASSWORD, "sfzhm": "330106199001011234"},
     "getMansByDwmWithXml": {"dwm": "浙江省××建设工程检测有限公司"},
-    "getMansPage": {"userid": "compat_test", "password": "compat_test"},
-    "getMansByPageIndex": {"userid": "compat_test", "password": "compat_test", "pageIndex": "1"},
+    "getMansPage": {"userid": TEST_USER, "password": TEST_PASSWORD},
+    "getMansByPageIndex": {"userid": TEST_USER, "password": TEST_PASSWORD, "pageIndex": "1"},
 }
 
-# 已接数据源、可做逐字比对的用例
-WIRED_CASES = {"G03", "G08", "G09", "G10"}
-# 缺口：manPxzAndKmsInfo 的成功报文需要宜搭字段（承诺制/已考核、科目 A/B、手机号）
-PENDING_CASES = {"G01", "G02", "G04", "G05", "G06", "G07"}
+# 已用真实数据回放、可做逐字比对的用例
+WIRED_CASES = {"G01", "G02", "G03", "G05", "G06", "G07", "G08", "G09", "G10"}
+# 缺口：老库未扫到「双撤证整段跳过」实例，G04 仍是占位
+PENDING_CASES = {"G04"}
+
+AUTH_OVERRIDE = dict(COMPAT_SOAP_USER=TEST_USER, COMPAT_SOAP_PASSWORD_HASH=TEST_PASSWORD)
 
 
 def load_cases() -> list[dict]:
@@ -66,13 +76,15 @@ def normalize(xml_text: str) -> str:
 
 
 def mock_adapters(list_mans=None, page=None):
-    """一次性屏蔽三个适配器：SimpleTestCase 不许连库，契约测试用回放数据。"""
+    """一次性屏蔽所有外部数据源：SimpleTestCase 不许连库/联网，契约测试用回放数据。"""
     page = page or {"fzdw": rules.ISSUING_ORG, "rec": 0, "total": 0,
                     "page_index": 1, "page_size": rules.MANS_PAGE_SIZE, "mans": []}
     return [
         mock.patch.object(legacy_adapter, "list_mans_by_dwm", return_value=list_mans or []),
         mock.patch.object(legacy_adapter, "get_mans_page", return_value=page),
         mock.patch.object(legacy_adapter, "get_mans_by_page_index", return_value=page),
+        mock.patch.object(yida_adapter, "fetch_cert", return_value=None),
+        mock.patch.object(yida_adapter, "fetch_person", return_value=None),
     ]
 
 
@@ -108,6 +120,7 @@ def mans_from_golden(case: dict) -> list[dict]:
     return rows
 
 
+@override_settings(**AUTH_OVERRIDE)
 class SoapContractGoldenTest(SimpleTestCase):
     """逐组回放 golden，校验 escape / GBK / 根元素 / 结果码。"""
 
@@ -145,20 +158,19 @@ class SoapContractGoldenTest(SimpleTestCase):
                     self.assertIn((inner.findtext("retCode") or "").strip(), {"ok", "error"})
 
     def test_verbatim_for_wired_cases(self):
-        """已接数据源的 4 组逐字比对（含 man 字段顺序）。"""
+        """9 组逐字比对：manPxz 回放宜搭原始行，列表类回放 golden 里的 man 行。"""
         cases = {case["case_id"]: case for case in load_cases()}
         self.assertTrue(WIRED_CASES <= set(cases))
+        self.assertEqual(PENDING_CASES, set(cases) - WIRED_CASES)
 
-        def run(case_id: str, patcher=None):
+        def run(case_id: str, *patchers):
             case = cases[case_id]
-            patches = [patcher] if patcher else mock_adapters()
-            for p in patches:
-                p.start()
-            try:
-                response = post_soap(self.client, case["method"], case["soap_action"], {})
-            finally:
-                for p in patches:
-                    p.stop()
+            with ExitStack() as stack:
+                for patcher in patchers:
+                    stack.enter_context(patcher)
+                args = dict(METHOD_ARGS[case["method"]])
+                args.update(case.get("request_args") or {})
+                response = post_soap(self.client, case["method"], case["soap_action"], args)
             self.assertEqual(response.status_code, 200)
             actual = result_text(response.content, case["outer_result_element"])
             self.assertEqual(
@@ -167,11 +179,23 @@ class SoapContractGoldenTest(SimpleTestCase):
                 f"{case_id} 内层报文与 golden 不一致",
             )
 
-        # G03：manPxz 未接数据源 → 空结果分支（已实现），直接比
-        run("G03")
+        def yida_stub(case_id: str):
+            """按 golden 的 adapter_stub 回放宜搭两表结果（cert 为 None 表示查无此人）。"""
+            stub = cases[case_id].get("adapter_stub") or {}
+            return [
+                mock.patch.object(yida_adapter, "fetch_cert", return_value=stub.get("cert")),
+                mock.patch.object(
+                    yida_adapter,
+                    "fetch_person",
+                    return_value={"mtel": stub["mtel"]} if "mtel" in stub else None,
+                ),
+            ]
+
+        for case_id in ("G01", "G02", "G03", "G05", "G06", "G07"):
+            run(case_id, *yida_stub(case_id))
         # G08：单位不存在
-        run("G08")
-        # G09：按单位列人员（数据回放）
+        run("G08", mock.patch.object(legacy_adapter, "list_mans_by_dwm", return_value=[]))
+        # G09：按单位列人员（数据回放，字段顺序含空 kms / 空 sgzBh）
         run(
             "G09",
             mock.patch.object(
@@ -190,10 +214,19 @@ class SoapContractGoldenTest(SimpleTestCase):
         run("G10", mock.patch.object(legacy_adapter, "get_mans_by_page_index", return_value=page))
 
     def test_pending_cases_documented(self):
-        """未接宜搭的 6 组显式 skip，避免用占位数据假绿。"""
-        cases = {case["case_id"] for case in load_cases()}
-        self.assertEqual(PENDING_CASES, cases - WIRED_CASES)
-        self.skipTest("G01/G02/G04–G07 需宜搭（D943D3FF/8D65B1A0）的承诺制、科目 A/B、手机号")
+        """G04 缺口显式记录：老库未扫到「双撤证」实例，不能拿占位数据假绿。"""
+        self.assertEqual(PENDING_CASES, {"G04"})
+        self.skipTest("G04（双撤证整段跳过）在线上 3 万余条合格证中未扫到实例，保留占位")
+
+    def test_man_pxz_rejects_bad_credentials(self):
+        """口令只从环境变量注入：未配置/不匹配时按老口径返回「用户名或密码错误」。"""
+        with self.settings(COMPAT_SOAP_PASSWORD_HASH=""), (
+            mock.patch.object(yida_adapter, "fetch_cert", return_value=None)
+        ), mock.patch.object(yida_adapter, "fetch_person", return_value=None):
+            response = post_soap(self.client, "manPxzAndKmsInfo", "manPxzAndKmsInfo")
+        inner = result_text(response.content, "manPxzAndKmsInfoResult")
+        self.assertIn("<code>err</code>", inner)
+        self.assertIn(rules.AUTH_FAILED_MESSAGE, inner)
 
     def test_wsdl_available_without_trailing_slash(self):
         url = reverse("compat:soap")
@@ -237,6 +270,88 @@ class CompatRulesTest(SimpleTestCase):
         self.assertNotIn("<kms", built)
         self.assertIn("<fzrq>2024-05-20</fzrq>", built)
         built.encode("GBK")
+
+    def test_kms_judgement_branches(self):
+        """六个判定分支：承诺制/非承诺制、已考核/未考核、`-`、撤证与补考不合格整段跳过。"""
+        from apps.compat.kms import build_kms
+
+        def row(name, **kwargs):
+            data = {"selectField_lolhb68x": name}
+            data.update(kwargs)
+            return data
+
+        rows = [
+            # 承诺制 + 首考合格 → 已考核
+            row("地基基础", selectField_lzqgth0l="承诺制", selectField_lzqkbb35="首考合格"),
+            # 承诺制 + 实操待考核 + 未考核 → 未考核
+            row("钢结构", selectField_lzqgth0m="承诺制", selectField_lzqrty1l="未考核",
+                selectField_lzqrty1o="实操待考核"),
+            # 非承诺制 + 两侧日期都空 → 半角减号
+            row("道路工程"),
+            # 双撤证 → 整段不输出
+            row("建筑幕墙", selectField_lzqgth0l="承诺制",
+                selectField_lzqrty1n="已撤证", selectField_lzqrty1o="已撤证"),
+            # 补考不合格（双无效）→ 整段不输出
+            row("桥梁及地下工程", selectField_lzqgth0l="承诺制",
+                selectField_lzqkbb35="补考不合格", selectField_lzqrty1l="补考不合格"),
+            # 一侧补考不合格、另一侧为空 → 整段不输出
+            row("市政工程材料", selectField_lzqgth0l="承诺制", selectField_lzqkbb35="补考不合格"),
+            # 主体结构（主体结构）统一成大类名
+            row("主体结构及装饰装修（主体结构）", selectField_lzqgth0l="承诺制",
+                selectField_lzqkbb35="补考合格"),
+        ]
+        kms = build_kms(rows)
+        self.assertEqual(
+            [(item["km_type"], item["km_status"], item["km_name"]) for item in kms],
+            [
+                ("承诺制", "已考核", "地基基础"),
+                ("承诺制", "未考核", "钢结构"),
+                ("非承诺制", "-", "道路工程"),
+                ("承诺制", "已考核", "主体结构及装饰装修"),
+            ],
+        )
+
+    def test_pxz_builder_rules(self):
+        """kms 为空不生成标签；缺值字面量 None；字段顺序与老报文一致。"""
+        from apps.compat.xml_envelope import build_pxz_xml
+
+        xml_text = build_pxz_xml(
+            fields=[
+                ("dwm", None),
+                ("pxzbh", "浙质检000001"),
+                ("kms", [{"km_type": "承诺制", "km_status": "已考核", "km_name": "地基基础"}]),
+                ("fzrq", None),
+                ("xm", "张××"),
+                ("sfzhm", "330106********1234"),
+                ("mtel", "-"),
+            ]
+        )
+        self.assertTrue(xml_text.startswith(rules.INNER_XML_DECLARATION))
+        self.assertIn("<dwm>None</dwm>", xml_text)
+        self.assertIn("<fzrq>None</fzrq>", xml_text)
+        order = ["<dwm>", "<pxzbh>", "<kms>", "<km_type>", "<km_status>", "<km_name>", "<fzrq>", "<xm>", "<sfzhm>", "<mtel>"]
+        positions = [xml_text.index(tag) for tag in order]
+        self.assertEqual(positions, sorted(positions), "manPxz 字段顺序必须与 golden 一致")
+
+        empty_kms = build_pxz_xml(fields=[("kms", [])])
+        self.assertNotIn("<kms", empty_kms)
+        xml_text.encode("GBK")
+
+    def test_yida_search_parses_raw_response(self):
+        """钉钉原始响应是顶层 data/totalCount（不是 result.data），解析错了会静默空结果。"""
+        from apps.compat.adapters import yida
+
+        raw = {"data": [{"formData": {"textField_loghhv50": "张××"}}], "totalCount": 1}
+        with self.settings(
+            COMPAT_YIDA_APP_KEY="k",
+            COMPAT_YIDA_APP_SECRET="s",
+            COMPAT_YIDA_SYSTEM_TOKEN="t",
+            COMPAT_YIDA_APP_TYPE="a",
+        ), mock.patch.object(yida, "_post", return_value=raw), mock.patch.object(
+            yida, "access_token", return_value="token"
+        ):
+            rows = yida.search_instances("FORM-TEST", "textField_x", "value")
+        self.assertEqual(rows, [{"textField_loghhv50": "张××"}])
 
     def test_man_list_builder_matches_golden_shape(self):
         xml_text = rules  # noqa: F841 - 仅为可读性，实际断言在下

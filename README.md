@@ -191,13 +191,15 @@ Copy-Item .env.example .env
 | `getMansByDwmWithXml` | 已接 | 老库 `DW.NAME` → `MAN`（人员）+ `PXZ_INFO.KMM1`（科目） |
 | `getMansPage` | 已接 | 同上，按 `MAN.ID` 固定 200 人/页 |
 | `getMansByPageIndex` | 已接 | 同上，带 `fzdw` 与 `dw/fz` |
-| `manPxzAndKmsInfo` | **未接** | 需宜搭（承诺制/已考核、科目 A/B、手机号），老库无字段，当前返回空结果占位 |
+| `manPxzAndKmsInfo` | 已接 | 宜搭只读接口（合格证 `FORM-8D65…` + 报名信息 `FORM-DEB4…`），科目判定见 `apps/compat/kms.py` |
 
 报文本体：外层 escape（不用 CDATA），内层 `encoding="GBK"`；人员类根元素 `<response>`（`retCode`/`rec`），人员证类根元素 `<xml>`（`code=ok|err`）。
 
-- golden 语料 `apps/compat/tests/golden/g01..g10` 由分析会话录制，**含脱敏样例，未入库**（`.git/info/exclude` 屏蔽），缺失时相关测试自动 skip
-- 逐字比对已打开 4 组：G03（空结果）、G08（单位不存在）、G09（按单位列表）、G10（分页）；其余 6 组等宜搭接入
-- 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒
+- 老客户端口令固定 `userid` + 32 位 md5，新系统只从环境变量读（`COMPAT_SOAP_USER` / `COMPAT_SOAP_PASSWORD_HASH`），未配置一律按「用户名或密码错误」拒绝
+- 宜搭凭据（`COMPAT_YIDA_APP_KEY/SECRET/SYSTEM_TOKEN/APP_TYPE`）缺任意一项时该接口返回 200 + `服务暂不可用`，其余三个方法不受影响
+- golden 语料 `apps/compat/tests/golden/g01..g10`：G01/G02/G05/G06/G07/G09 为 2026-12-29 线上实采真实回包，**含真实姓名/身份证/手机号，未入库**（`.git/info/exclude` 屏蔽）
+- 逐字比对已打开 9 组（manPxz 用 golden 里的真实宜搭子表行回放数据源）；G04「双撤证整段跳过」在线上 31424 条合格证扫描 1–303 页未找到实例，保留占位并显式 skip
+- 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒；宜搭查询同样按身份证做 300 秒缓存
 
 ## 迁移红线（重要）
 

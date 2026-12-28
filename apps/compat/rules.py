@@ -63,6 +63,7 @@ RETURN_CODE_FIELDS = {
 SUCCESS_CODE = RETURN_CODE_FIELDS["code"]["success"]
 SUCCESS_RET_CODE = RETURN_CODE_FIELDS["retCode"]["success"]
 EMPTY_RESULT_MESSAGE = "未查到该人员的合格证信息"
+AUTH_FAILED_MESSAGE = "用户名或密码错误"
 INNER_XML_DECLARATION = '<?xml version="1.0" encoding="GBK"?>'
 INNER_XML_ROOT = "xml"
 
