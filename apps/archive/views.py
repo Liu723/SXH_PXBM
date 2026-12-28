@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
@@ -13,7 +14,6 @@ from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
-from urllib.parse import urlencode
 
 from apps.archive.models import LegacyCertificate
 from apps.archive.services import (
@@ -21,17 +21,19 @@ from apps.archive.services import (
     clean,
     filter_options,
     filtered_certs,
+    mark_latest_generation,
 )
 
 PAGE_SIZE = 50
 EXPORT_COLUMNS = [
+    ("证书版本", "cert_generation_label", 12),
+    ("证书编号", "cert_no", 16),
+    ("上岗证号", "work_cert_no", 12),
     ("地区", "region_name", 10),
     ("单位名称", "org_name", 34),
     ("姓名", "person_name", 12),
     ("性别", "gender", 6),
     ("身份证号", "id_card", 20),
-    ("上岗证号", "work_cert_no", 12),
-    ("培训证号", "train_cert_no", 16),
     ("流水号", "serial_no", 9),
     ("年度次", "year_term", 10),
     ("发证日期", "issue_date", 12),
@@ -48,11 +50,16 @@ def cert_list(request):
     params = request.GET
     queryset = filtered_certs(params)
     page = Paginator(queryset, PAGE_SIZE).get_page(params.get("page") or 1)
+    mark_latest_generation(queryset, page.object_list)
 
-    # 分页/导出链接要带上除 page 以外的全部筛选条件
-    preserved = {key: value for key, value in params.items() if key != "page" and value}
+    # 分页/导出链接要带上除 page 以外的全部筛选条件（gen 为多选）
+    preserved = [
+        (key, value)
+        for key, value in params.items()
+        if key != "page" and value
+    ]
     base_query = urlencode(preserved)
-    export_query = urlencode({**preserved, "split": ""})
+    export_query = urlencode(preserved + [("split", "")])
 
     return render(
         request,
@@ -60,7 +67,9 @@ def cert_list(request):
         {
             "page": page,
             "total": page.paginator.count,
+            "selected_gens": params.getlist("gen") or ["sgz", "pxz"],
             "filters": {
+                "gen": params.getlist("gen"),
                 "region": clean(params.get("region")),
                 "year_term": clean(params.get("year_term")),
                 "org": clean(params.get("org")),
@@ -81,7 +90,7 @@ def cert_list(request):
 
 @staff_member_required
 def cert_photo(request, pk: int):
-    """照片通道：从 LEGACY_BLOB_DIR 读外置文件，不落库、不写盘。"""
+    """照片通道：从 LEGACY_BLOB_DIR 读外置文件，不落库、不写盘（目前仅培训证有照片）。"""
     cert = get_object_or_404(LegacyCertificate, pk=pk)
     if not cert.photo_key:
         raise Http404("该记录无照片")
@@ -144,6 +153,9 @@ def cert_export(request):
     def row_values(cert):
         values = []
         for _, field, _ in EXPORT_COLUMNS:
+            if field == "cert_generation_label":
+                values.append(cert.get_cert_generation_display())
+                continue
             value = getattr(cert, field)
             if field in {"issue_date", "renew_date"}:
                 value = value.strftime("%Y-%m-%d") if value else ""
@@ -154,7 +166,7 @@ def cert_export(request):
         sheet.title = "说明"
         sheet["A1"] = "按地区分表导出"
         sheet["A2"] = f"导出时间：{timezone.localtime():%Y-%m-%d %H:%M:%S}"
-        sheet["A3"] = f"合计：{total} 条"
+        sheet["A3"] = f"合计：{total} 条（含老库三代证书）"
         for cert in rows:
             title = (cert.region_name or "未标注")[:28]
             if title not in workbook.sheetnames:

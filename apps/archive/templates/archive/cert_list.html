@@ -80,7 +80,7 @@
     .name { font-weight: 600; }
     .sub { color: var(--muted); font-size: 12px; }
     .mono { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: 12.5px; }
-    .truncate { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .truncate { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pill {
       display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px;
       border: 1px solid var(--line); background: #fafafa; color: var(--muted); white-space: nowrap;
@@ -90,6 +90,14 @@
     .pill.reissue { background: #fef2f2; border-color: #fecaca; color: var(--danger); }
     .pill.legacy { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
     .pill.ok { background: #ecfdf5; border-color: #a7f3d0; color: var(--ok); }
+    .pill.gen-hgz { background: #f3f4f6; border-color: #d1d5db; color: #374151; }
+    .pill.gen-sgz { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+    .pill.gen-pxz { background: #ecfeff; border-color: #a5f3fc; color: #0e7490; }
+    .genbox { display: flex; gap: 6px 18px; flex-wrap: wrap; align-items: center; min-height: 34px; }
+    .field-full { grid-column: 1 / -1; }
+    .genbox label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--ink); white-space: nowrap; }
+    .genbox input { accent-color: var(--brand); }
+    .latest-strong { font-weight: 700; color: #0f172a; }
     .pager { display: flex; align-items: center; gap: 8px; padding: 14px 16px; flex-wrap: wrap; }
     .pager .info { color: var(--muted); font-size: 13px; margin-right: auto; }
     .pager a, .pager .current {
@@ -116,6 +124,21 @@
 <div class="wrap">
   <form class="card filters" method="get" action="">
     <div class="grid">
+      <div class="field field-full">
+        <label>证书版本（可多选，默认上岗证+培训证）</label>
+        <div class="genbox">
+          {% for code, label in generations %}
+          <label>
+            <input type="checkbox" name="gen" value="{{ code }}" {% if code in selected_gens %}checked{% endif %}>
+            {{ label }}
+          </label>
+          {% endfor %}
+          <label>
+            <input type="checkbox" name="gen" value="all" {% if "all" in selected_gens %}checked{% endif %}>
+            全部（含旧合格证）
+          </label>
+        </div>
+      </div>
       <div class="field">
         <label for="region">地区</label>
         <select id="region" name="region">
@@ -185,7 +208,7 @@
     <a class="btn btn-ghost" href="{% url 'archive:cert-export' %}{% if export_query %}?{{ export_query }}{% endif %}">导出 Excel</a>
     <a class="btn btn-ghost" href="{% url 'archive:cert-export' %}?{% if export_query %}{{ export_query }}&{% endif %}split=region">按地区分表导出</a>
     {% endif %}
-    <span class="note">数据来源：老库 PXZ_INFO 归档，只查信息，不生成、不下载 PDF</span>
+    <span class="note">覆盖老库三代证书（旧合格证 / 上岗证 / 培训证），同一人最新一代已加粗；宜搭 2024 后新合格证不在本页</span>
   </div>
 
   <div class="card">
@@ -195,11 +218,12 @@
         <thead>
           <tr>
             <th>照片</th>
+            <th>证书版本</th>
+            <th>证书编号</th>
             <th>姓名</th>
             <th>身份证号</th>
             <th>单位</th>
             <th>地区</th>
-            <th>培训证号</th>
             <th>上岗证号</th>
             <th>流水号</th>
             <th>年度次</th>
@@ -220,15 +244,18 @@
               </div>
             </td>
             <td>
-              <div class="name">{{ cert.person_name }}</div>
-              <div class="sub">{{ cert.gender|default:"—" }}</div>
+              <span class="pill {% if cert.cert_generation == 'hgz_legacy' %}gen-hgz{% elif cert.cert_generation == 'sgz' %}gen-sgz{% else %}gen-pxz{% endif %}">{{ cert.get_cert_generation_display }}</span>
+            </td>
+            <td class="mono {% if cert.is_latest %}latest-strong{% endif %}">{{ cert.cert_no }}</td>
+            <td>
+              <div class="name {% if cert.is_latest %}latest-strong{% endif %}">{{ cert.person_name }}</div>
+              <div class="sub">{{ cert.gender|default:"—" }}{% if cert.is_latest %} · 最新一代{% endif %}</div>
             </td>
             <td class="mono">{{ cert.id_card|default:"—" }}</td>
             <td><div class="truncate" title="{{ cert.org_name }}">{{ cert.org_name|default:"—" }}</div></td>
             <td>{{ cert.region_name }}</td>
-            <td class="mono">{{ cert.train_cert_no }}</td>
             <td class="mono">{{ cert.work_cert_no|default:"—" }}</td>
-            <td class="mono">{{ cert.serial_no }}</td>
+            <td class="mono">{% if cert.serial_no %}{{ cert.serial_no }}{% else %}—{% endif %}</td>
             <td>{{ cert.year_term|default:"—" }}</td>
             <td>
               <div>{{ cert.issue_date|date:"Y-m-d"|default:"—" }}</div>
@@ -285,9 +312,11 @@
   </div>
 
   <div class="foot">
+    默认只显示「上岗证 + 培训证」（沿用老系统人员库习惯）；旧合格证需在「证书版本」勾选或选「全部」。
+    证书版本：旧合格证（HGZ_INFO，2007–2017）/ 上岗证（SGZ_DY_*，2019 前）/ 培训证（PXZ_INFO，2019–2024）；
+    宜搭 2024 年后新合格证不在此页。<br>
     变更类型沿用老系统 xhchange 枚举（人员流动 / 人员流动（换证）/ 单位整体变更 / 单位整体变更（换证）/ 遗失补办 / 破损换新），
-    台账缺失时按变更文本推定；
-    打印状态取自上岗证打印台账（按人员归并），无台账记录显示「无记录」。以上口径待业务确认后可调整。
+    台账缺失时按变更文本推定；打印状态取打印台账，口径待业务确认。
   </div>
 </div>
 </body>
