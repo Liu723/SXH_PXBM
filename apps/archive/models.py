@@ -7,9 +7,11 @@
 - 流水号 = PXZ_INFO.XH（1..23375，培训证号 PXZZH 的后 6 位同号）
 - 年度次 = PXZ_INFO.YYYY_DJC，形如 2019.01
 - 专业类别 = PXZ_INFO.KMM1（KMM2..KMM5 在源库全为空）
-- 变更类型 = CHANGE_EXPORT_SGZ.CTY（人员流动 / 单位整体变更 / 遗失补办）；
-  台账无记录但有 CHANGE1..6 文本时记"单位变更（历史）"
-- 打印状态 = SGZ_DY_HI.IS_DY（按人员 U_ID 归并，取最新 DY_T）
+- 变更类型 = 沿用老系统 `ks2/WEB-INF/jsp/xhchange/` 的枚举（changeSq.jsp / changeGl.jsp /
+  dyPxzForChange.jsp）：man 人员流动、man2 人员流动（换证）、dw 单位整体变更、
+  dw2 单位整体变更（换证）、bb 遗失补办、ps 破损换新；数据取自 CHANGE_EXPORT_SGZ.CTY
+  （老系统写入的同一套中文标签），台账缺失但 PXZ_INFO.CHANGE1..6 有文本时按文本推定
+- 打印状态 = SGZ_DY_HI.IS_DY（按人员 U_ID 归并，取最新 DY_T）——待业务确认
 """
 
 from django.db import models
@@ -18,12 +20,23 @@ from django.db import models
 class LegacyCertificate(models.Model):
     """培训证老证书一行。"""
 
-    # 变更类型取值
+    # 变更类型：老系统 ks2/xhchange 枚举（码 -> 页面标签），顺序与 changeGl.jsp 一致
+    CHANGE_ENUM = [
+        ("man", "人员流动"),
+        ("man2", "人员流动（换证）"),
+        ("dw", "单位整体变更"),
+        ("dw2", "单位整体变更（换证）"),
+        ("bb", "遗失补办"),
+        ("ps", "破损换新"),
+    ]
+
     CHANGE_NONE = "无变更"
     CHANGE_FLOW = "人员流动"
+    CHANGE_FLOW_RENEW = "人员流动（换证）"
     CHANGE_WHOLE = "单位整体变更"
+    CHANGE_WHOLE_RENEW = "单位整体变更（换证）"
     CHANGE_REISSUE = "遗失补办"
-    CHANGE_LEGACY = "单位变更（历史）"
+    CHANGE_DAMAGED = "破损换新"
 
     # 打印状态取值
     PRINT_DONE = "已打印"

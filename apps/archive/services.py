@@ -120,12 +120,18 @@ def _load_json(payload) -> dict:
 # 三张来源的装载
 # ---------------------------------------------------------------------------
 def load_change_ledger() -> dict[str, tuple[str, dt.datetime | None]]:
-    """培训证号 -> (变更类型, 最近变更时间)。同一证多次变更取最新一条。"""
+    """培训证号 -> (变更类型, 最近变更时间)。同一证多次变更取最新一条。
+
+    台账 CTY 已是老系统页面标签（人员流动 / 单位整体变更 / 遗失补办）；
+    兼容万一出现的枚举码（man/dw/bb/ps），统一转成标签。
+    """
+    code_to_label = dict(LegacyCertificate.CHANGE_ENUM)
     ledger: dict[str, tuple[str, dt.datetime | None]] = {}
     with connection.cursor() as cur:
         cur.execute(CHANGE_LEDGER_SQL)
         for train_no, change_type, changed_at in cur.fetchall():
-            train_no, change_type = clean(train_no), clean(change_type)
+            train_no = clean(train_no)
+            change_type = code_to_label.get(clean(change_type), clean(change_type))
             if not train_no or not change_type:
                 continue
             stamp = parse_datetime(changed_at)
@@ -240,7 +246,8 @@ def _to_cert(rowid, payload, change_map, print_map, photos):
     if ledger:
         change_type = ledger[0]
     elif change_detail:
-        change_type = LegacyCertificate.CHANGE_LEGACY
+        # 台账无记录时按老系统口径推定：整体更名/整体变更 -> 单位整体变更，其余 -> 人员流动
+        change_type = _infer_change_type(change_detail)
     else:
         change_type = LegacyCertificate.CHANGE_NONE
 
@@ -323,13 +330,7 @@ def filtered_certs(params) -> QuerySet:
     return qs
 
 
-CHANGE_TYPE_CHOICES = [
-    LegacyCertificate.CHANGE_NONE,
-    LegacyCertificate.CHANGE_FLOW,
-    LegacyCertificate.CHANGE_WHOLE,
-    LegacyCertificate.CHANGE_REISSUE,
-    LegacyCertificate.CHANGE_LEGACY,
-]
+CHANGE_TYPE_LABELS = [label for _, label in LegacyCertificate.CHANGE_ENUM]
 
 PRINT_STATUS_CHOICES = [
     LegacyCertificate.PRINT_DONE,
@@ -338,8 +339,18 @@ PRINT_STATUS_CHOICES = [
 ]
 
 
+def _infer_change_type(detail: str) -> str:
+    """按老系统口径从变更文本推定类型（仅用于台账缺记录的少数行）。"""
+    if "整体更名" in detail or "整体变更" in detail:
+        return LegacyCertificate.CHANGE_WHOLE
+    return LegacyCertificate.CHANGE_FLOW
+
+
 def filter_options() -> dict:
-    """筛选项取值：地区与年度次从读模型里取 distinct（数据量小，代价可忽略）。"""
+    """筛选项取值：地区与年度次从读模型里取 distinct（数据量小，代价可忽略）。
+
+    变更类型按老系统枚举顺序展示，只列出库中实际存在的取值，避免出现永远 0 结果的选项。
+    """
     regions = (
         LegacyCertificate.objects.order_by("region_name")
         .values_list("region_name", flat=True)
@@ -350,9 +361,15 @@ def filter_options() -> dict:
         .values_list("year_term", flat=True)
         .distinct()
     )
+    existing_change_types = set(
+        LegacyCertificate.objects.values_list("change_type", flat=True).distinct()
+    )
+    change_types = [label for label in CHANGE_TYPE_LABELS if label in existing_change_types]
+    if LegacyCertificate.CHANGE_NONE in existing_change_types:
+        change_types.append(LegacyCertificate.CHANGE_NONE)
     return {
         "regions": list(regions),
         "year_terms": list(year_terms),
-        "change_types": CHANGE_TYPE_CHOICES,
+        "change_types": change_types,
         "print_statuses": PRINT_STATUS_CHOICES,
     }
