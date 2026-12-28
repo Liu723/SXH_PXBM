@@ -62,6 +62,8 @@ INSTALLED_APPS = [
     "apps.legacy",
     # 老证书只读查询（staging -> legacy_certificate 读模型），见方案 §4.4
     "apps.archive",
+    # 老系统 SOAP 兼容层（SgzData 契约复刻），见方案 §4.5
+    "apps.compat",
 ]
 
 MIDDLEWARE = [
@@ -163,3 +165,11 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 # 老库 BLOB 外置目录（ETL 的 --blob-dir），照片查询通道从这里读文件
 LEGACY_BLOB_DIR = Path(os.environ.get("LEGACY_BLOB_DIR", BASE_DIR / "_legacy_blobs"))
+
+# ---- 老系统 SOAP 兼容层（M3 契约层，见方案 §4.5）----
+# 内层 XML 以文本形式返回（外层转义），不能内嵌为子元素
+INNER_XML_MODE = "escape"
+# 内层 XML 字节编码，老客户端按 GBK 解析
+INNER_XML_ENCODING = "GBK"
+# 移动端对 HTTP 500 处理异常；置 True 时错误也以 200 + 内层 XML 返回（默认关闭）
+COMPAT_FIX_MTEL_500 = False

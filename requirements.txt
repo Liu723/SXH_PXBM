@@ -16,5 +16,11 @@ python-dotenv==1.2.5
 # 老证书查询的 Excel 导出（xlsx 写入）
 openpyxl==3.1.5
 
+# 老系统 SOAP 兼容层（M3）：spyne 复刻 SgzData 契约
+spyne==2.14.0
+lxml==5.4.0
+# spyne 自带 six 在 Python 3.12 下无法加载 moves，用官方 six 顶替
+six==1.17.0
+
 # 仅生产（Linux）使用：gunicorn 3 worker 绑 127.0.0.1:8081
 gunicorn==27.0.1
