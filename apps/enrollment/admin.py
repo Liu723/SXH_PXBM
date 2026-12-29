@@ -5,8 +5,12 @@ from django.contrib import admin
 from .models import (
     Application,
     AuditLog,
+    ExamPlan,
+    KsglKscjPxz,
+    KsglKscc,
     Material,
     PxbmBatch,
+    PxbmClass,
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
@@ -36,8 +40,36 @@ class UnitAccountAdmin(admin.ModelAdmin):
 
 @admin.register(Application)
 class ApplicationAdmin(admin.ModelAdmin):
-    list_display = ("id", "pxbm", "state", "return_count", "publicity_state", "cert_state", "submitted_at")
-    list_filter = ("state", "publicity_state", "cert_state")
+    list_display = (
+        "id", "pxbm", "state", "stage", "return_count", "publicity_state", "cert_state", "submitted_at",
+    )
+    list_filter = ("state", "stage", "publicity_state", "cert_state")
+
+
+@admin.register(PxbmClass)
+class PxbmClassAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "km_code", "kmm", "djq", "u_n", "t1", "t2", "pxdd")
+    list_filter = ("yyyy", "djc", "km_code")
+    search_fields = ("name", "kmm")
+
+
+@admin.register(KsglKscc)
+class KsglKsccAdmin(admin.ModelAdmin):
+    list_display = ("id", "yyyy", "djc", "km_code", "cc_bh", "t1", "t2", "ksdd", "un")
+    list_filter = ("yyyy", "djc", "km_code")
+
+
+@admin.register(ExamPlan)
+class ExamPlanAdmin(admin.ModelAdmin):
+    list_display = ("id", "kscc", "class_obj", "plan_size", "state", "published_at")
+    list_filter = ("state",)
+
+
+@admin.register(KsglKscjPxz)
+class KsglKscjPxzAdmin(admin.ModelAdmin):
+    list_display = ("id", "xm", "sfzhm", "km_code", "kmm", "cj", "result", "ty", "yyyy", "djc")
+    list_filter = ("result", "ty", "yyyy", "djc")
+    search_fields = ("xm", "sfzhm")
 
 
 @admin.register(Material)

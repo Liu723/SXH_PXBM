@@ -1,0 +1,64 @@
+{% extends "enrollment/base.html" %}
+{% block title %}培训班级{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">培训计划与编班</h2>
+      <div class="muted">班级落老表 <code>pxbm_class</code>（科目、期次、人数、时间、地点）；编班回填 <code>pxbm.class_id</code> 并重算班级人数。</div>
+    </div>
+    <a class="btn btn-ghost" href="{% url 'enrollment:exam-list' %}">考试计划</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>新建培训班级</h2>
+  <form method="post">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
+    <div class="grid2">
+      <div class="field">
+        <label>报名批次</label>
+        <select name="batch_id">
+          {% for batch in batches %}
+          <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>{{ batch.yyyy }} 年第 {{ batch.djc }} 次</option>
+          {% empty %}
+          <option value="">（还没有批次）</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% for field in form %}
+      <div class="field">
+        <label>{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+        {{ field }}
+        {% if field.errors %}<span class="err">{{ field.errors|join:"；" }}</span>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <div class="row-actions" style="margin-top:8px">
+      <button class="btn btn-primary" type="submit">建班</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <table>
+    <thead><tr><th>班级名称</th><th>科目</th><th>期次</th><th>人数</th><th>培训时间</th><th>地点</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.name }}</td>
+        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
+        <td>{{ row.djq }}</td>
+        <td>{{ row.u_n|default:0 }}</td>
+        <td>{{ row.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ row.t2|date:"Y-m-d H:i"|default:"—" }}</td>
+        <td>{{ row.pxdd|default:"—" }}</td>
+        <td><a href="{% url 'enrollment:class-detail' row.id %}">编班</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="muted">还没有班级。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

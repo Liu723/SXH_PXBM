@@ -1,0 +1,59 @@
+{% extends "enrollment/base.html" %}
+{% block title %}考场 {{ kscc.cc_bh }}{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">考试计划 · 考场 {{ kscc.cc_bh }}</h2>
+      <div class="muted">
+        批次 {{ kscc.yyyy }}-{{ kscc.djc }}｜科目 {{ kscc.km_code }}｜
+        {{ kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ kscc.t2|date:"Y-m-d H:i"|default:"—" }}｜
+        地点 {{ kscc.ksdd|default:"—" }}｜计划 {{ plan.plan_size }} 人｜场次 {{ kscc.un|default:0 }} 人
+      </div>
+    </div>
+    <div class="row-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:exam-list' %}">返回考试计划</a>
+      {% if class_obj %}<a class="btn btn-ghost" href="{% url 'enrollment:class-detail' class_obj.id %}">查看班级</a>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>本场次成绩录入 <span class="muted">（合格/不合格/缺考，落 ksgl_kscj_pxz 并回填 pxbm.fs/jg）</span></h2>
+  <table>
+    <thead><tr><th>姓名</th><th>身份证</th><th>单位</th><th>阶段</th><th>已录成绩</th><th>录入</th></tr></thead>
+    <tbody>
+      {% for row in member_rows %}
+      <tr>
+        <td>{{ row.app.pxbm.xm }}</td>
+        <td>{{ row.app.pxbm.sfzhm }}</td>
+        <td>{{ row.app.pxbm.dwm }}</td>
+        <td><span class="badge">{{ row.app.get_stage_display }}</span></td>
+        <td>
+          {% if row.score %}
+            {{ row.score.result }}{% if row.score.cj is not None %}（{{ row.score.cj|floatformat:"-2" }} 分）{% endif %}
+            {% if row.score.ty == "缺考" %}<span class="muted">缺考</span>{% endif %}
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          <form class="row-actions" method="post" action="{% url 'enrollment:score-record' plan.id %}">
+            {% csrf_token %}
+            <input type="hidden" name="application_id" value="{{ row.app.id }}">
+            <input name="score" placeholder="分数" style="width:72px;height:26px;border:1px solid #e5e7eb;border-radius:6px;padding:0 8px">
+            <select name="result" style="height:26px;border:1px solid #e5e7eb;border-radius:6px">
+              <option value="pass">合格</option>
+              <option value="fail">不合格</option>
+              <option value="absent">缺考</option>
+            </select>
+            <button class="btn btn-primary btn-sm" type="submit">保存成绩</button>
+          </form>
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="muted">这个场次没有可录成绩的报名（先把人编进班级）。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="muted" style="margin-top:10px">录成绩前需先登记培训情况（「已培训/未参加」）；`PXBM.JG=4` 含义未明，系统不写入该取值。</div>
+</div>
+{% endblock %}

@@ -1,6 +1,7 @@
-"""M4 第一段（报名 → 审核）最小用例。
+"""M4 第一段（报名 → 审核）与第二段（编班 → 考试计划 → 成绩）最小用例。
 
-覆盖：完整闭环、审核前置校验、退回后改再提交、跨单位越权、机构越权进审核台。
+覆盖：完整闭环、审核前置校验、退回后改再提交、跨单位越权、机构越权进审核台、
+编班科目/批次校验、培训登记、考试计划编号、成绩结论落库与不可重复合格。
 """
 
 from __future__ import annotations
@@ -17,12 +18,17 @@ from django.urls import reverse
 from .models import (
     Application,
     AuditLog,
+    ExamPlan,
+    KsglKscjPxz,
+    KsglKscc,
     Material,
     PxbmBatch,
+    PxbmClass,
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
     UnitAccount,
+    new_id,
 )
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
@@ -318,3 +324,273 @@ class EnrollmentFlowTests(TestCase):
         resp = self._create(name="王五", sfzhm=ID_FEMALE_1980, gender="男")
         self.assertContains(resp, "身份证号与所选性别不一致")
         self.assertEqual(Application.objects.count(), 0)
+
+
+class TrainingAndScoreTests(TestCase):
+    """M4 第二段：编班 → 考试计划 → 录成绩。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.batch = PxbmBatch.objects.create(id="batch-t1", yyyy="2026", djc="02")
+        cls.org_user = User.objects.create_user("org-t", password="pw-org")
+        UnitAccount.objects.create(
+            user=cls.org_user, dwid="dw-t1", dwm="演练检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.assoc = User.objects.create_user("assoc-t", password="pw-assoc", is_staff=True)
+
+    def setUp(self):
+        self.client.force_login(self.assoc)
+
+    # -- helpers ---------------------------------------------------------
+    def _approved(self, name="张三", km_code="01", kmm="材料检测", state=Application.STATE_APPROVED):
+        pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            mid=self.batch.id,
+            yyyy="2026",
+            djc="02",
+            u_id=new_id(),
+            xm=name,
+            xb="男",
+            sfzhm=ID_MALE_1980,
+            km_code=km_code,
+            kmm=kmm,
+            dwid="dw-t1",
+            dwm="演练检测有限公司",
+            area_code="01",
+            area_name="杭州",
+            zt=PxbmRegistration.ZT_APPROVED,
+        )
+        return Application.objects.create(pxbm=pxbm, batch=self.batch, state=state)
+
+    def _create_class(self, km_code="01", kmm="材料检测"):
+        self.client.post(
+            reverse("enrollment:class-list"),
+            {
+                "batch_id": self.batch.id,
+                "km_code": km_code,
+                "kmm": kmm,
+                "t1": "2026-03-01T09:00",
+                "t2": "2026-03-03T17:00",
+                "pxdd": "杭州培训点",
+                "djq": "",
+            },
+            follow=True,
+        )
+        return PxbmClass.objects.filter(km_code=km_code).order_by("-addt").first()
+
+    def _assign(self, application, class_obj):
+        return self.client.post(
+            reverse("enrollment:class-assign", args=[class_obj.id]),
+            {"application_id": application.id},
+            follow=True,
+        )
+
+    def _mark_trained(self, application, class_obj, attended="1"):
+        return self.client.post(
+            reverse("enrollment:class-trained", args=[class_obj.id]),
+            {"application_id": application.id, "attended": attended},
+            follow=True,
+        )
+
+    def _create_plan(self, class_obj, plan_size=30):
+        self.client.post(
+            reverse("enrollment:exam-list"),
+            {
+                "class_id": class_obj.id,
+                "t1": "2026-03-10T09:00",
+                "t2": "2026-03-10T11:00",
+                "ksdd": "杭州考试中心",
+                "plan_size": plan_size,
+                "note": "第一期",
+            },
+            follow=True,
+        )
+        return ExamPlan.objects.filter(class_obj=class_obj).order_by("-created_at").first()
+
+    def _score(self, plan, application, result, score=""):
+        return self.client.post(
+            reverse("enrollment:score-record", args=[plan.id]),
+            {"application_id": application.id, "result": result, "score": score},
+            follow=True,
+        )
+
+    # -- 编班 ------------------------------------------------------------
+    def test_assign_class_updates_pxbm_and_headcount(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self.assertIsNotNone(class_obj)
+        self.assertEqual(class_obj.djq, "01")
+        self.assertEqual(class_obj.u_n, 0)
+
+        resp = self._assign(application, class_obj)
+        self.assertContains(resp, "已编入班级")
+        application.refresh_from_db()
+        class_obj.refresh_from_db()
+        self.assertEqual(application.stage, Application.STAGE_ASSIGNED)
+        self.assertEqual(application.pxbm.class_id, class_obj.id)
+        self.assertEqual(class_obj.u_n, 1)
+
+        # 换到同科目另一个班，旧班人数要回落
+        other = self._create_class()
+        self.assertEqual(other.djq, "02")
+        self._assign(application, other)
+        class_obj.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(class_obj.u_n, 0)
+        self.assertEqual(other.u_n, 1)
+
+    def test_assign_requires_approved_and_same_subject(self):
+        draft = self._approved(state=Application.STATE_DRAFT)
+        class_obj = self._create_class()
+        resp = self._assign(draft, class_obj)
+        self.assertContains(resp, "只有审核通过的报名可以编班")
+
+        other_subject = self._approved(km_code="02", kmm="室内环境检测")
+        resp = self._assign(other_subject, class_obj)
+        self.assertContains(resp, "科目不一致")
+        other_subject.refresh_from_db()
+        self.assertEqual(other_subject.pxbm.class_id, "")
+
+    # -- 培训登记 --------------------------------------------------------
+    def test_mark_trained_needs_class_and_writes_pxbm(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        resp = self._mark_trained(application, class_obj)
+        self.assertContains(resp, "先编班，再登记培训情况")
+
+        self._assign(application, class_obj)
+        self._mark_trained(application, class_obj, attended="1")
+        application.refresh_from_db()
+        self.assertEqual(application.stage, Application.STAGE_TRAINED)
+        self.assertEqual(application.pxbm.is_real_px, "1")
+        self.assertEqual(application.pxbm.kq, "1")
+
+        # 未参加培训也要留痕
+        self._mark_trained(application, class_obj, attended="0")
+        application.refresh_from_db()
+        self.assertEqual(application.pxbm.is_real_px, "2")
+        self.assertEqual(application.pxbm.kq, "2")
+
+    # -- 考试计划 --------------------------------------------------------
+    def test_exam_plan_numbering_and_links(self):
+        class_obj = self._create_class()
+        plan1 = self._create_plan(class_obj, plan_size=30)
+        plan2 = self._create_plan(class_obj, plan_size=25)
+        self.assertEqual(plan1.kscc.cc_bh, "001")
+        self.assertEqual(plan2.kscc.cc_bh, "002")
+        self.assertEqual(plan1.kscc.px_class_id, class_obj.id)
+        self.assertEqual(plan1.kscc.km_code, "01")
+        self.assertEqual(plan1.kscc.ksdd, "杭州考试中心")
+        self.assertEqual(plan1.plan_size, 30)
+        self.assertEqual(KsglKscc.objects.count(), 2)
+
+    # -- 成绩 ------------------------------------------------------------
+    def test_score_pass_updates_kscj_and_pxbm(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self._assign(application, class_obj)
+        self._mark_trained(application, class_obj)
+        plan = self._create_plan(class_obj)
+
+        resp = self._score(plan, application, "pass", "88")
+        self.assertContains(resp, "成绩已录入")
+
+        application.refresh_from_db()
+        record = KsglKscjPxz.objects.get(u_id=application.pxbm.u_id)
+        self.assertEqual(record.result, KsglKscjPxz.RESULT_PASS)
+        self.assertEqual(record.cj, 88)
+        self.assertEqual(record.nan, "其它")
+        self.assertEqual(record.ty, KsglKscjPxz.TY_NORMAL)
+        self.assertEqual(record.is_input, "1")
+        self.assertEqual(record.kscc_id, plan.kscc_id)
+        self.assertEqual(application.pxbm.jg, "1")
+        self.assertEqual(application.pxbm.fs, 88)
+        self.assertEqual(application.pxbm.kscj_id, record.id)
+        self.assertEqual(application.stage, Application.STAGE_EXAMINED)
+        plan.kscc.refresh_from_db()
+        self.assertEqual(plan.kscc.un, 1)
+
+        # 机构侧可见成绩与阶段
+        self.client.force_login(self.org_user)
+        resp = self.client.get(reverse("enrollment:detail", args=[application.id]))
+        self.assertContains(resp, "已考试")
+        self.assertContains(resp, "合格")
+
+    def test_score_absent_and_fail_map_to_legacy_jg(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self._assign(application, class_obj)
+        self._mark_trained(application, class_obj)
+        plan = self._create_plan(class_obj)
+
+        self._score(plan, application, "fail", "52")
+        application.refresh_from_db()
+        self.assertEqual(application.pxbm.jg, "2")
+        fail = KsglKscjPxz.objects.get(u_id=application.pxbm.u_id)
+        self.assertEqual(fail.result, KsglKscjPxz.RESULT_FAIL)
+
+        # 补考缺考：再录一条，结论为缺考
+        self._score(plan, application, "absent")
+        application.refresh_from_db()
+        self.assertEqual(application.pxbm.jg, "3")
+        self.assertEqual(application.pxbm.fs, 0)
+        absent = KsglKscjPxz.objects.filter(u_id=application.pxbm.u_id).order_by("-addt").first()
+        self.assertEqual(absent.nan, "缺考")
+        self.assertEqual(absent.ty, KsglKscjPxz.TY_ABSENT)
+        self.assertEqual(absent.is_input, "0")
+        self.assertEqual(absent.result, KsglKscjPxz.RESULT_FAIL)
+
+    def test_score_requires_training_and_blocks_duplicate_pass(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self._assign(application, class_obj)
+        plan = self._create_plan(class_obj)
+
+        resp = self._score(plan, application, "pass", "90")
+        self.assertContains(resp, "先登记培训情况")
+
+        self._mark_trained(application, class_obj)
+        self._score(plan, application, "pass", "90")
+        resp = self._score(plan, application, "pass", "95")
+        self.assertContains(resp, "已有合格成绩")
+        self.assertEqual(KsglKscjPxz.objects.filter(u_id=application.pxbm.u_id).count(), 1)
+
+    def test_score_range_validated(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self._assign(application, class_obj)
+        self._mark_trained(application, class_obj)
+        plan = self._create_plan(class_obj)
+        resp = self._score(plan, application, "pass", "120")
+        self.assertContains(resp, "0-100")
+        self.assertEqual(KsglKscjPxz.objects.count(), 0)
+
+    # -- 越权 ------------------------------------------------------------
+    def test_org_cannot_open_class_or_exam_pages(self):
+        self.client.force_login(self.org_user)
+        self.assertEqual(self.client.get(reverse("enrollment:class-list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("enrollment:exam-list")).status_code, 403)
+        class_obj = PxbmClass.objects.create(
+            id="cls-1", yyyy="2026", djc="02", km_code="01", kmm="材料检测", u_n=0
+        )
+        self.assertEqual(
+            self.client.get(reverse("enrollment:class-detail", args=[class_obj.id])).status_code, 403
+        )
+
+    def test_class_and_score_actions_are_audited(self):
+        application = self._approved()
+        class_obj = self._create_class()
+        self._assign(application, class_obj)
+        self._mark_trained(application, class_obj)
+        plan = self._create_plan(class_obj)
+        self._score(plan, application, "pass", "77")
+
+        actions = list(
+            AuditLog.objects.filter(application=application).values_list("action", flat=True)
+        )
+        self.assertIn(AuditLog.ACTION_CLASS_ASSIGN, actions)
+        self.assertIn(AuditLog.ACTION_TRAIN_MARK, actions)
+        self.assertIn(AuditLog.ACTION_SCORE_RECORD, actions)
+        # 班级/计划创建也留审计（不带 application）
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.ACTION_CLASS_CREATE).exists())
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.ACTION_EXAM_PLAN_CREATE).exists())

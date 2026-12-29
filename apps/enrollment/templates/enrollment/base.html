@@ -70,6 +70,8 @@
     <span class="spacer"></span>
     {% if association %}
       <a href="{% url 'enrollment:review-list' %}">待审列表</a>
+      <a href="{% url 'enrollment:class-list' %}">培训班级</a>
+      <a href="{% url 'enrollment:exam-list' %}">考试计划</a>
     {% else %}
       <a href="{% url 'enrollment:my-list' %}">我的报名</a>
       <a href="{% url 'enrollment:create' %}">新建报名</a>

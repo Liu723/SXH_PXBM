@@ -15,6 +15,14 @@ urlpatterns = [
         name="review-material-decide",
     ),
     path("review/<str:pk>/photo/decide/", views.review_photo_decide, name="review-photo-decide"),
+    # 培训编班 / 考试计划 / 成绩（M4 第二段）
+    path("classes/", views.class_list, name="class-list"),
+    path("classes/<str:pk>/", views.class_detail, name="class-detail"),
+    path("classes/<str:pk>/assign/", views.class_assign, name="class-assign"),
+    path("classes/<str:pk>/trained/", views.class_mark_trained, name="class-trained"),
+    path("exams/", views.exam_list, name="exam-list"),
+    path("exams/<str:pk>/", views.exam_detail, name="exam-detail"),
+    path("exams/<str:pk>/score/", views.score_record, name="score-record"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

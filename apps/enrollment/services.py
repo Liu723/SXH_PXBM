@@ -24,7 +24,11 @@ from django.utils import timezone
 from .models import (
     Application,
     AuditLog,
+    ExamPlan,
+    KsglKscjPxz,
+    KsglKscc,
     Material,
+    PxbmClass,
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
@@ -472,3 +476,286 @@ def review_photo(application: Application, *, actor, passed: bool, reason: str =
         ip=ip,
     )
     return photo
+
+
+# ---------------------------------------------------------------------------
+# 培训计划与编班（M4 第二段）
+# ---------------------------------------------------------------------------
+def _class_name(yyyy: str, djc: str, kmm: str, djq: str, t1, t2) -> str:
+    span = ""
+    if t1 and t2:
+        span = f"（{t1:%Y年%m月%d日} ～ {t2:%Y年%m月%d日}）"
+    return f"{yyyy}年第{djc}次{kmm}第{djq}期{span}"[:500]
+
+
+def _next_djq(yyyy: str, djc: str, km_code: str) -> str:
+    """期次按「同一批次同一科目」从 01 递增（老列注释口径）。"""
+    used = [
+        int(v)
+        for v in PxbmClass.objects.filter(yyyy=yyyy, djc=djc, km_code=km_code).values_list("djq", flat=True)
+        if v and str(v).isdigit()
+    ]
+    return f"{(max(used) + 1 if used else 1):02d}"
+
+
+def _refresh_class_size(*class_ids: str) -> None:
+    for cid in {c for c in class_ids if c}:
+        count = PxbmRegistration.objects.filter(class_id=cid).count()
+        PxbmClass.objects.filter(pk=cid).update(u_n=count, edit_t=timezone.now())
+
+
+@transaction.atomic
+def create_class(
+    *, actor, batch, km_code: str, kmm: str, t1=None, t2=None, pxdd: str = "", djq: str = "", ip: str = ""
+) -> PxbmClass:
+    if not km_code or not kmm:
+        raise ValidationError("科目代码与科目名称必填")
+    if t1 and t2 and t1 > t2:
+        raise ValidationError("培训开始时间不能晚于结束时间")
+    djq = djq.strip() or _next_djq(batch.yyyy or "", batch.djc or "", km_code)
+    class_obj = PxbmClass.objects.create(
+        mid=batch.id,
+        yyyy=batch.yyyy or "",
+        djc=batch.djc or "",
+        name=_class_name(batch.yyyy or "", batch.djc or "", kmm, djq, t1, t2),
+        km_code=km_code,
+        kmm=kmm,
+        u_n=0,
+        t1=t1,
+        t2=t2,
+        pxdd=pxdd,
+        djq=djq,
+        addt=timezone.now(),
+        edit_t=timezone.now(),
+        is_down="0",
+        down_n=0,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CLASS_CREATE,
+        object_type=AuditLog.OBJECT_CLASS,
+        object_id=class_obj.id,
+        basis=f"{class_obj.yyyy}-{class_obj.djc} {kmm} 第{djq}期",
+        detail={"科目": kmm, "地点": pxdd},
+        ip=ip,
+    )
+    return class_obj
+
+
+@transaction.atomic
+def assign_to_class(application: Application, *, class_obj: PxbmClass, actor, ip: str = "") -> Application:
+    if application.state != Application.STATE_APPROVED:
+        raise ValidationError("只有审核通过的报名可以编班")
+    if application.stage in (Application.STAGE_TRAINED, Application.STAGE_EXAMINED):
+        raise ValidationError("已登记培训或成绩，不能再调整班级")
+    pxbm = application.pxbm
+    if class_obj.km_code != pxbm.km_code:
+        raise ValidationError("科目不一致，不能编入该班级")
+    if (class_obj.yyyy or "") != (pxbm.yyyy or "") or (class_obj.djc or "") != (pxbm.djc or ""):
+        raise ValidationError("批次不一致，不能编入该班级")
+
+    previous = pxbm.class_id or ""
+    pxbm.class_id = class_obj.id
+    pxbm.save(update_fields=["class_id"])
+    from_stage = application.stage
+    application.stage = Application.STAGE_ASSIGNED
+    application.save(update_fields=["stage", "updated_at"])
+    _refresh_class_size(class_obj.id, previous)
+    _audit(
+        application=application,
+        actor=actor,
+        action=AuditLog.ACTION_CLASS_ASSIGN,
+        object_type=AuditLog.OBJECT_CLASS,
+        object_id=class_obj.id,
+        from_state=from_stage,
+        to_state=Application.STAGE_ASSIGNED,
+        basis=class_obj.name,
+        detail={"班级": class_obj.name, "科目": class_obj.kmm},
+        ip=ip,
+    )
+    return application
+
+
+@transaction.atomic
+def mark_trained(application: Application, *, actor, attended: bool, ip: str = "") -> Application:
+    if application.stage not in (Application.STAGE_ASSIGNED, Application.STAGE_TRAINED):
+        raise ValidationError("先编班，再登记培训情况")
+    pxbm = application.pxbm
+    pxbm.is_real_px = "1" if attended else "2"
+    pxbm.kq = "1" if attended else "2"
+    pxbm.save(update_fields=["is_real_px", "kq"])
+    from_stage = application.stage
+    application.stage = Application.STAGE_TRAINED
+    application.save(update_fields=["stage", "updated_at"])
+    _audit(
+        application=application,
+        actor=actor,
+        action=AuditLog.ACTION_TRAIN_MARK,
+        object_type=AuditLog.OBJECT_CLASS,
+        object_id=pxbm.class_id or "",
+        from_state=from_stage,
+        to_state=Application.STAGE_TRAINED,
+        detail={"实际参加培训": attended, "考勤": "全勤" if attended else "缺勤"},
+        ip=ip,
+    )
+    return application
+
+
+# ---------------------------------------------------------------------------
+# 考试计划与成绩
+# ---------------------------------------------------------------------------
+@transaction.atomic
+def create_exam_plan(
+    *, actor, class_obj: PxbmClass, t1, t2, ksdd: str, plan_size: int = 0, note: str = "", ip: str = ""
+) -> ExamPlan:
+    if not class_obj.km_code:
+        raise ValidationError("班级没有科目，不能排考试计划")
+    if t1 and t2 and t1 > t2:
+        raise ValidationError("考试开始时间不能晚于结束时间")
+    used = KsglKscc.objects.filter(
+        yyyy=class_obj.yyyy or "", djc=class_obj.djc or "", km_code=class_obj.km_code
+    ).count()
+    cc_bh = f"{used + 1:03d}"
+    kscc = KsglKscc.objects.create(
+        mid=class_obj.mid or "",
+        yyyy=class_obj.yyyy or "",
+        djc=class_obj.djc or "",
+        cc_bh=cc_bh,
+        t1=t1,
+        t2=t2,
+        ksdd=ksdd,
+        km_code=class_obj.km_code,
+        addt=timezone.now(),
+        add_ty="man",
+        px_class_id=class_obj.id,
+        px_class_name=class_obj.name or "",
+        add_ksbm_u="0",
+        px_un=class_obj.u_n or 0,
+        create_zkz="0",
+        un=0,
+        same_dwid=0,
+    )
+    plan = ExamPlan.objects.create(
+        kscc=kscc,
+        class_obj=class_obj,
+        plan_size=plan_size,
+        note=note[:200],
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EXAM_PLAN_CREATE,
+        object_type=AuditLog.OBJECT_EXAM_PLAN,
+        object_id=plan.id,
+        basis=f"{class_obj.yyyy}-{class_obj.djc} {class_obj.kmm} 考场 {cc_bh}",
+        detail={"地点": ksdd, "计划人数": plan_size},
+        ip=ip,
+    )
+    return plan
+
+
+SCORE_RESULT_JG = {
+    "pass": "1",  # pxbm.jg：1=合格
+    "fail": "2",  # 2=不合格
+    "absent": "3",  # 3=缺考（4 含义未明，不写）
+}
+
+
+@transaction.atomic
+def record_score(
+    application: Application,
+    *,
+    actor,
+    result: str,
+    score=None,
+    exam_plan: ExamPlan | None = None,
+    ip: str = "",
+) -> KsglKscjPxz:
+    """录成绩：pass=合格 / fail=不合格 / absent=缺考（老表 `jg` 1/2/3，4 含义未明不写）。"""
+    if application.stage not in (Application.STAGE_TRAINED, Application.STAGE_EXAMINED):
+        raise ValidationError("先登记培训情况，再录成绩")
+    if result not in SCORE_RESULT_JG:
+        raise ValidationError("成绩结论只能是合格、不合格或缺考")
+
+    pxbm = application.pxbm
+    passed_exists = KsglKscjPxz.objects.filter(
+        mid=pxbm.mid or "", u_id=pxbm.u_id or "", km_code=pxbm.km_code or "",
+        result=KsglKscjPxz.RESULT_PASS,
+    ).exists()
+    if passed_exists:
+        raise ValidationError("该科目已有合格成绩，不能重复录入")
+
+    if result == "absent":
+        cj = 0
+        nan, ty, is_input = "缺考", KsglKscjPxz.TY_ABSENT, "0"
+    else:
+        try:
+            cj = int(score)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("请填写 0-100 的整数成绩") from exc
+        if not 0 <= cj <= 100:
+            raise ValidationError("成绩必须在 0-100 之间")
+        nan, ty, is_input = "其它", KsglKscjPxz.TY_NORMAL, "1"
+
+    result_text = (
+        KsglKscjPxz.RESULT_PASS if result == "pass" else KsglKscjPxz.RESULT_FAIL
+    )
+    kscc = exam_plan.kscc if exam_plan else None
+    if kscc and (kscc.km_code or "") != (pxbm.km_code or ""):
+        raise ValidationError("考试场次的科目与报名科目不一致")
+
+    record = KsglKscjPxz.objects.create(
+        mid=pxbm.mid or "",
+        yyyy=pxbm.yyyy or "",
+        djc=pxbm.djc or "",
+        u_id=pxbm.u_id or "",
+        xm=pxbm.xm or "",
+        xb=pxbm.xb or "",
+        sfzhm=pxbm.sfzhm or "",
+        zc_code=pxbm.zc_code or "",
+        zc=pxbm.zc or "",
+        area_code=pxbm.area_code or "",
+        dwid=pxbm.dwid or "",
+        dwm=pxbm.dwm or "",
+        km_code=pxbm.km_code or "",
+        kmm=pxbm.kmm or "",
+        old_cj=str(score) if result != "absent" and score is not None else "",
+        cj=cj,
+        nan=nan,
+        result=result_text,
+        ty=ty,
+        kscc_id=kscc.id if kscc else "",
+        addt=timezone.now(),
+        edit_t=timezone.now(),
+        is_input=is_input,
+        is_lnbk="0",
+        is_use_lnbk="0",
+        tj_inuse="0",
+        is_tr_dw="0",
+        is_create_hgz="0",
+    )
+
+    pxbm.fs = cj
+    pxbm.jg = SCORE_RESULT_JG[result]
+    pxbm.kscj_id = record.id
+    pxbm.save(update_fields=["fs", "jg", "kscj_id"])
+    from_stage = application.stage
+    application.stage = Application.STAGE_EXAMINED
+    application.save(update_fields=["stage", "updated_at"])
+    if kscc:
+        KsglKscc.objects.filter(pk=kscc.pk).update(un=KsglKscjPxz.objects.filter(kscc_id=kscc.pk).count())
+    _audit(
+        application=application,
+        actor=actor,
+        action=AuditLog.ACTION_SCORE_RECORD,
+        object_type=AuditLog.OBJECT_APPLICATION,
+        object_id=application.id,
+        from_state=from_stage,
+        to_state=Application.STAGE_EXAMINED,
+        basis=(f"考试场次 {kscc.cc_bh}" if kscc else "未指定场次")[:200],
+        detail={"分数": cj, "结论": result_text, "归类": ty},
+        ip=ip,
+    )
+    return record

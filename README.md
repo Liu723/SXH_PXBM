@@ -251,6 +251,43 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe m
 - 科目代码/名称暂为手填，未接 `CONFIG_PXBM_ALLOW_KM` / `CONFIG_PXBM_KM_CODE_BJ`；班级分配（`PXBM_CLASS` / `pxbm.class_id`）属后续阶段
 - 账号体系仅做「账号→单位绑定 + 协会审核组」，未接统一认证；材料存本地 `MEDIA_ROOT`，未接 OSS
 
+## 培训计划、考试计划与成绩（M4 第二段）
+
+主链在「报名审核」之后继续：核定通过 → 编班 → 登记培训 → 排考试计划 → 录成绩，**全部是协会人工动作**，不做时间卡点。
+
+**新增表（老表 1:1 兼容 + 一张外围扩展）**
+
+| 表 | 性质 | 说明 |
+|---|---|---|
+| `pxbm_class` | 老表 1:1 | 16 列，培训班级＝培训计划（科目、期次 `djq`、人数 `u_n`、培训时间 `t1/t2`、地点 `pxdd`） |
+| `ksgl_kscc` | 老表 1:1 | 19 列，考试场次＝考试计划（考场编号 `cc_bh` 每科目 001 起、时间、地点、科目、`px_class_id` 挂班级、`un` 场次人数） |
+| `ksgl_kscj_pxz` | 老表 1:1 | 32 列，培训考试成绩（`result` 只有合格/不合格，`cj` 分数，`nan` 缺考等非数字，`ty` 归类） |
+| `enroll_exam_plan` | 新表 | 与 `ksgl_kscc` 一行 1:1：老表放不下的计划人数、计划状态、备注、发布信息 |
+
+`enroll_application` 增 `stage`（培训阶段）：`未编班 → assigned 已编班 → trained 已培训 → examined 已考试`；成绩合格与否看 `pxbm.jg`（1 合格 / 2 不合格 / 3 缺考）。
+
+**写库口径**
+
+- 编班：回填 `pxbm.class_id`，并重算新旧两个班级的 `u_n`（科目、批次必须一致；已培训/已考试不允许再调班）
+- 培训登记：`pxbm.is_real_px`（1 真培 / 2 未培）+ `pxbm.kq`（1 全勤 / 2 缺勤）
+- 考试计划：`ksgl_kscc` 生成考场编号、挂 `px_class_id`/`px_class_name`、`px_un` 取班级人数；计划人数写在 `enroll_exam_plan.plan_size`
+- 成绩：新增 `ksgl_kscj_pxz` 行，同时回填 `pxbm.fs`、`pxbm.jg`、`pxbm.kscj_id`；缺考记 `cj=0 / nan=缺考 / ty=缺考 / is_input=0 / result=不合格`
+- `PXBM.JG=4`（存量 89 行）含义未明，**系统不写入该取值**；同一人同科目已有合格成绩时拒绝再录
+
+**测试与自验（在 M4 第一段基础上追加）**
+
+```powershell
+$env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe manage.py test apps.enrollment
+.\.venv\Scripts\python.exe _legacy_tmp\e2e_enrollment.py   # 一条链跑到「成绩合格」，脚本不入库
+```
+
+**本节缺口**
+
+- 存量 `pxbm_class` 只有 1 行、`pxbm.class_id` 全为空——老系统这环几乎未启用，班级/编班的业务细则（分班规则、班级容量上限）需业务确认
+- 副表 `ksgl_kssj_ap`（按科目考试时间）、`ksgl_ksdd`（mid 级地点）暂未建，考试时间/地点目前落在 `ksgl_kscc` 的 `t1/t2/ksdd`
+- 准考证号 `zkz_bh`（4 位年 + 2 位科目 + 4 位流水）与准考证生成属 M5，成绩行该列暂空
+- 成绩导入（Excel/临时表 `KSGL_KSCJ_INPUT_LOG`）未做，本期只做单人逐条录入
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

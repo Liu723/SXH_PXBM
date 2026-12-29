@@ -276,6 +276,21 @@ class Application(models.Model):
     reviewed_at = models.DateTimeField("最近审核时间", null=True, blank=True)
     return_count = models.PositiveSmallIntegerField("退回次数", default=0)
 
+    # 主链后续阶段（审核通过之后才推进，全部是协会人工动作，不做时间卡点）
+    STAGE_NONE = ""
+    STAGE_ASSIGNED = "assigned"
+    STAGE_TRAINED = "trained"
+    STAGE_EXAMINED = "examined"
+    STAGE_CHOICES = [
+        (STAGE_NONE, "未编班"),
+        (STAGE_ASSIGNED, "已编班"),
+        (STAGE_TRAINED, "已培训"),
+        (STAGE_EXAMINED, "已考试"),
+    ]
+    stage = models.CharField(
+        "培训阶段", max_length=16, choices=STAGE_CHOICES, blank=True, default=STAGE_NONE
+    )
+
     publicity_state = models.CharField(
         "公示状态", max_length=16, choices=PUBLICITY_CHOICES, default=PUBLICITY_NONE
     )
@@ -467,6 +482,11 @@ class AuditLog(models.Model):
     ACTION_MATERIAL_REJECT = "material_reject"
     ACTION_PHOTO_PASS = "photo_pass"
     ACTION_PHOTO_REJECT = "photo_reject"
+    ACTION_CLASS_CREATE = "class_create"
+    ACTION_CLASS_ASSIGN = "class_assign"
+    ACTION_TRAIN_MARK = "train_mark"
+    ACTION_EXAM_PLAN_CREATE = "exam_plan_create"
+    ACTION_SCORE_RECORD = "score_record"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -479,15 +499,24 @@ class AuditLog(models.Model):
         (ACTION_MATERIAL_REJECT, "材料不通过"),
         (ACTION_PHOTO_PASS, "照片通过"),
         (ACTION_PHOTO_REJECT, "照片不通过"),
+        (ACTION_CLASS_CREATE, "新建培训班级"),
+        (ACTION_CLASS_ASSIGN, "编入班级"),
+        (ACTION_TRAIN_MARK, "登记培训情况"),
+        (ACTION_EXAM_PLAN_CREATE, "新建考试计划"),
+        (ACTION_SCORE_RECORD, "录入成绩"),
     ]
 
     OBJECT_APPLICATION = "application"
     OBJECT_MATERIAL = "material"
     OBJECT_PHOTO = "photo"
+    OBJECT_CLASS = "class"
+    OBJECT_EXAM_PLAN = "exam_plan"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
         (OBJECT_PHOTO, "照片"),
+        (OBJECT_CLASS, "培训班级"),
+        (OBJECT_EXAM_PLAN, "考试计划"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -534,3 +563,186 @@ class AuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.actor_name or '匿名'} {self.get_action_display()}"
+
+
+# ---------------------------------------------------------------------------
+# 培训编班 / 考试计划 / 成绩（M4 第二段，老表 1:1 兼容）
+# ---------------------------------------------------------------------------
+class PxbmClass(models.Model):
+    """`PXBM_CLASS` 培训班级（老系统的培训计划：科目、期次、人数、时间、地点）。
+
+    存量库只有 1 行且 `PXBM.CLASS_ID` 全为空，说明老系统这一环几乎没启用；
+    新系统按列注释语义正常使用，`u_n` 由编班动作实时重算。
+    """
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    mid = models.CharField("哪次的培训主键", max_length=36, null=True, blank=True, default="")
+    yyyy = models.CharField("年度", max_length=4, null=True, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, null=True, blank=True, default="")
+    name = models.CharField("班级名称", max_length=500, null=True, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
+    kmm = models.CharField("科目名", max_length=100, null=True, blank=True, default="")
+    u_n = models.IntegerField("班级人数", null=True, blank=True, default=0)
+    t1 = models.DateTimeField("培训时间开始日期", null=True, blank=True)
+    t2 = models.DateTimeField("培训时间截至日期", null=True, blank=True)
+    pxdd = models.CharField("培训地点", max_length=300, null=True, blank=True, default="")
+    djq = models.CharField("科目第几期", max_length=2, null=True, blank=True, default="")
+    addt = models.DateTimeField("创建时间", null=True, blank=True)
+    edit_t = models.DateTimeField("最后一次修改时间", null=True, blank=True)
+    is_down = models.CharField("培训报到表是否已下载", max_length=1, null=True, blank=True, default="0")
+    down_n = models.IntegerField("下载次数", null=True, blank=True, default=0)
+
+    class Meta:
+        db_table = "pxbm_class"
+        verbose_name = "培训班级"
+        verbose_name_plural = "培训班级"
+        indexes = [models.Index(fields=["yyyy", "djc", "km_code"], name="idx_pxbm_class_km")]
+
+    def __str__(self) -> str:
+        return self.name or f"{self.yyyy}-{self.djc} {self.kmm}"
+
+
+class KsglKscc(models.Model):
+    """`KSGL_KSCC` 考试场次（新系统里就是「考试计划」的权威表）。
+
+    `cc_bh` 是老规则：三位编号、每个科目从 001 起；`px_class_id` 挂培训班级，
+    `un` 是场次实际人数，计划人数等老表放不下的位在 `ExamPlan` 扩展表。
+    """
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    mid = models.CharField("考试报名历史ID", max_length=36, null=True, blank=True, default="")
+    yyyy = models.CharField("年度", max_length=4, null=True, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, null=True, blank=True, default="")
+    cc_bh = models.CharField("考场编号", max_length=32, null=True, blank=True, default="")
+    t1 = models.DateTimeField("考试开始时间", null=True, blank=True)
+    t2 = models.DateTimeField("考试结束时间", null=True, blank=True)
+    ksdd = models.CharField("考试地点", max_length=300, null=True, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
+    addt = models.DateTimeField("生成时间", null=True, blank=True)
+    add_ty = models.CharField("添加类型：0=系统计算，man=手工", max_length=32, null=True, blank=True, default="man")
+    px_class_id = models.CharField("培训班级ID", max_length=36, null=True, blank=True, default="")
+    px_class_name = models.CharField("培训班级名称", max_length=300, null=True, blank=True, default="")
+    add_ksbm_u = models.CharField("是否把考试报名人员也加入", max_length=1, null=True, blank=True, default="0")
+    px_un = models.IntegerField("对应培训班级人数", null=True, blank=True)
+    ks_un = models.IntegerField("可添加的考试报名人数", null=True, blank=True)
+    create_zkz = models.CharField("是否已生成准考证", max_length=1, null=True, blank=True, default="0")
+    un = models.IntegerField("本场次人数", null=True, blank=True, default=0)
+    same_dwid = models.IntegerField("单位相邻人数", null=True, blank=True)
+
+    class Meta:
+        db_table = "ksgl_kscc"
+        verbose_name = "考试场次"
+        verbose_name_plural = "考试场次"
+        indexes = [models.Index(fields=["yyyy", "djc", "km_code"], name="idx_kscc_km")]
+
+    def __str__(self) -> str:
+        return f"{self.yyyy}-{self.djc} {self.km_code}/{self.cc_bh}"
+
+
+class KsglKscjPxz(models.Model):
+    """`KSGL_KSCJ_PXZ` 培训考试成绩（RESULT 只有 合格 / 不合格）。
+
+    口径（列注释 + 实测）：缺考记 `cj=0`、`nan='缺考'`、`result='不合格'`、
+    `is_input='0'`；正常录分 `nan='其它'`、`is_input='1'`。
+    """
+
+    RESULT_PASS = "合格"
+    RESULT_FAIL = "不合格"
+
+    TY_NORMAL = "正常"
+    TY_ABSENT = "缺考"
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    mid = models.CharField("ksgl_ksbm_hi 的 ID", max_length=36, null=True, blank=True, default="")
+    logid = models.CharField("成绩导入日志ID", max_length=36, null=True, blank=True, default="")
+    yyyy = models.CharField("年度", max_length=4, null=True, blank=True, default="")
+    djc = models.CharField("第几次考试", max_length=2, null=True, blank=True, default="")
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=36, null=True, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=20, null=True, blank=True, default="")
+    zc_code = models.CharField("职称代码", max_length=2, null=True, blank=True, default="")
+    zc = models.CharField("职称", max_length=32, null=True, blank=True, default="")
+    area_code = models.CharField("地区代码", max_length=2, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, null=True, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=100, null=True, blank=True, default="")
+    zkz_bh = models.CharField("准考证编号", max_length=10, null=True, blank=True, default="")
+    old_cj = models.CharField("原始成绩串", max_length=32, null=True, blank=True, default="")
+    cj = models.DecimalField("转换后的成绩", max_digits=8, decimal_places=2, null=True, blank=True)
+    nan = models.CharField("非数字成绩（缺考/作弊等）", max_length=32, null=True, blank=True, default="其它")
+    result = models.CharField("结果：合格/不合格", max_length=32, null=True, blank=True, default="")
+    ty = models.CharField("成绩归类", max_length=60, null=True, blank=True, default=TY_NORMAL)
+    kscc_id = models.CharField("考试场次ID", max_length=36, null=True, blank=True, default="")
+    is_lnbk = models.CharField("是否历年补考", max_length=1, null=True, blank=True, default="0")
+    is_use_lnbk = models.CharField("历年补考机会是否已用", max_length=1, null=True, blank=True, default="0")
+    addt = models.DateTimeField("导入时间", null=True, blank=True)
+    edit_t = models.DateTimeField("最后一次修改时间", null=True, blank=True)
+    tj_inuse = models.CharField("某次统计是否在用", max_length=1, null=True, blank=True, default="0")
+    is_input = models.CharField("是否已从临时库迁移（0=缺考）", max_length=1, null=True, blank=True, default="1")
+    is_tr_dw = models.CharField("是否转换过单位", max_length=1, null=True, blank=True, default="0")
+    is_create_hgz = models.CharField("是否已生成合格证", max_length=1, null=True, blank=True, default="0")
+    xh = models.IntegerField("导出排序标记", null=True, blank=True)
+
+    class Meta:
+        db_table = "ksgl_kscj_pxz"
+        verbose_name = "考试成绩"
+        verbose_name_plural = "考试成绩"
+        indexes = [models.Index(fields=["mid", "u_id", "km_code"], name="idx_kscj_person")]
+
+    def __str__(self) -> str:
+        return f"{self.xm or ''} {self.kmm or ''} {self.result or ''}"
+
+
+class ExamPlan(models.Model):
+    """考试计划扩展（`KSGL_KSCC` 放不下的位：计划人数、状态、备注、发布信息）。"""
+
+    STATE_DRAFT = "draft"
+    STATE_PUBLISHED = "published"
+    STATE_CLOSED = "closed"
+    STATE_CHOICES = [
+        (STATE_DRAFT, "草稿"),
+        (STATE_PUBLISHED, "已发布"),
+        (STATE_CLOSED, "已结束"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    kscc = models.OneToOneField(
+        KsglKscc,
+        on_delete=models.CASCADE,
+        db_column="kscc_id",
+        related_name="plan",
+        verbose_name="考试场次",
+    )
+    class_obj = models.ForeignKey(
+        PxbmClass,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="class_id",
+        related_name="exam_plans",
+        verbose_name="培训班级",
+    )
+    plan_size = models.PositiveIntegerField("计划人数", default=0)
+    state = models.CharField("计划状态", max_length=16, choices=STATE_CHOICES, default=STATE_DRAFT)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="created_by_id",
+        related_name="enroll_exam_plans",
+        verbose_name="创建人",
+    )
+    published_at = models.DateTimeField("发布时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_exam_plan"
+        verbose_name = "考试计划扩展"
+        verbose_name_plural = "考试计划扩展"
+
+    def __str__(self) -> str:
+        return f"{self.kscc} {self.get_state_display()}"

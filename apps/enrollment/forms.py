@@ -50,3 +50,64 @@ class MaterialForm(forms.Form):
     )
     file = forms.FileField(label="材料文件")
     note = forms.CharField(max_length=200, required=False, label="备注")
+
+
+class ClassForm(forms.Form):
+    """新建培训班级（老表 `pxbm_class`）。"""
+
+    km_code = forms.CharField(max_length=2, label="科目代码")
+    kmm = forms.CharField(max_length=100, label="科目名称")
+    t1 = forms.DateTimeField(
+        required=False,
+        label="培训开始",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+    )
+    t2 = forms.DateTimeField(
+        required=False,
+        label="培训结束",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+    )
+    pxdd = forms.CharField(max_length=300, required=False, label="培训地点")
+    djq = forms.CharField(max_length=2, required=False, label="期次（留空自动排）")
+
+    def as_payload(self) -> dict:
+        return {
+            "km_code": self.cleaned_data["km_code"].strip(),
+            "kmm": self.cleaned_data["kmm"].strip(),
+            "t1": self.cleaned_data.get("t1"),
+            "t2": self.cleaned_data.get("t2"),
+            "pxdd": (self.cleaned_data.get("pxdd") or "").strip(),
+            "djq": (self.cleaned_data.get("djq") or "").strip(),
+        }
+
+
+class ExamPlanForm(forms.Form):
+    """新建考试计划（老表 `ksgl_kscc` + 新表 `enroll_exam_plan`）。"""
+
+    class_id = forms.CharField(max_length=36, label="培训班级")
+    t1 = forms.DateTimeField(
+        required=False,
+        label="考试开始",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+    )
+    t2 = forms.DateTimeField(
+        required=False,
+        label="考试结束",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"],
+    )
+    ksdd = forms.CharField(max_length=300, required=False, label="考试地点")
+    plan_size = forms.IntegerField(required=False, min_value=0, label="计划人数")
+    note = forms.CharField(max_length=200, required=False, label="备注")
+
+    def as_payload(self) -> dict:
+        return {
+            "t1": self.cleaned_data.get("t1"),
+            "t2": self.cleaned_data.get("t2"),
+            "ksdd": (self.cleaned_data.get("ksdd") or "").strip(),
+            "plan_size": self.cleaned_data.get("plan_size") or 0,
+            "note": (self.cleaned_data.get("note") or "").strip(),
+        }

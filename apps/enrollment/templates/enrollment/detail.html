@@ -30,6 +30,7 @@
     <dt>备注</dt><dd>{{ pxbm.bz|default:"—" }}</dd>
     <dt>老表 zt</dt><dd>{{ pxbm.get_zt_display }}（{{ pxbm.zt }}）</dd>
     <dt>公示状态</dt><dd>{{ application.get_publicity_state_display }}{% if application.publicity_batch %}（{{ application.publicity_batch }}）{% endif %}</dd>
+    <dt>培训阶段</dt><dd><span class="badge">{{ application.get_stage_display }}</span>{% if class_obj %}　班级：{% if association %}<a href="{% url 'enrollment:class-detail' class_obj.id %}">{{ class_obj.name }}</a>{% else %}{{ class_obj.name }}{% endif %}{% endif %}</dd>
     <dt>发证状态</dt><dd>{{ application.get_cert_state_display }}{% if application.cert_no %}（{{ application.cert_no }}）{% endif %} <span class="muted">证号生成为 M5</span></dd>
     <dt>退回次数</dt><dd>{{ application.return_count }}</dd>
   </dl>
@@ -156,6 +157,28 @@
   </form>
 </div>
 {% endif %}
+
+<div class="card">
+  <h2>考试成绩 <span class="muted">（老表 ksgl_kscj_pxz，结论只有合格/不合格；缺考另行标注）</span></h2>
+  <table>
+    <thead><tr><th>年度次</th><th>科目</th><th>成绩</th><th>结论</th><th>归类</th><th>考场</th><th>录入时间</th></tr></thead>
+    <tbody>
+      {% for score in scores %}
+      <tr>
+        <td>{{ score.yyyy }}-{{ score.djc }}</td>
+        <td>{{ score.kmm }}</td>
+        <td>{{ score.cj|floatformat:"-2" }}</td>
+        <td>{{ score.result }}</td>
+        <td>{{ score.ty }}</td>
+        <td>{{ score.kscc_id|default:"—" }}</td>
+        <td>{{ score.addt|date:"Y-m-d H:i"|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="muted">还没有成绩记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
 
 <div class="card">
   <h2>审核记录</h2>

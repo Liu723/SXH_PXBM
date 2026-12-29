@@ -20,8 +20,16 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from . import services
-from .forms import ApplicationForm, MaterialForm, PhotoForm
-from .models import Application, Material, PxbmBatch, PxbmPhoto
+from .forms import ApplicationForm, ClassForm, ExamPlanForm, MaterialForm, PhotoForm
+from .models import (
+    Application,
+    ExamPlan,
+    KsglKscjPxz,
+    Material,
+    PxbmBatch,
+    PxbmClass,
+    PxbmPhoto,
+)
 
 
 def _ip(request) -> str:
@@ -263,10 +271,26 @@ def _serve_material(material: Material) -> FileResponse:
 
 def _detail_context(application: Application, *, association: bool) -> dict:
     photo = _photo_of(application)
+    class_obj = (
+        PxbmClass.objects.filter(pk=application.pxbm.class_id).first()
+        if application.pxbm.class_id
+        else None
+    )
+    scores = (
+        KsglKscjPxz.objects.filter(
+            mid=application.pxbm.mid or "",
+            u_id=application.pxbm.u_id or "",
+            km_code=application.pxbm.km_code or "",
+        ).order_by("-addt")
+        if application.pxbm.u_id
+        else KsglKscjPxz.objects.none()
+    )
     return {
         "application": application,
         "pxbm": application.pxbm,
         "batch": application.batch,
+        "class_obj": class_obj,
+        "scores": scores,
         "photo": photo,
         "photo_url": (
             reverse("enrollment:photo-file", args=[application.id]) if photo and photo.photo else ""
@@ -276,6 +300,8 @@ def _detail_context(application: Application, *, association: bool) -> dict:
         "audits": application.audits.order_by("-created_at")[:50],
         "can_edit": application.state in services.EDITABLE_STATES,
         "can_submit": application.state in services.EDITABLE_STATES,
+        "can_assign": application.state == Application.STATE_APPROVED
+        and application.stage in ("", Application.STAGE_ASSIGNED),
         "association": association,
         "material_kinds": Material.KIND_CHOICES,
         "back_url": (
@@ -382,3 +408,206 @@ def review_photo_decide(request, pk: str):
     else:
         messages.success(request, "照片审核已记录")
     return redirect("enrollment:review-detail", pk=application.id)
+
+
+# ---------------------------------------------------------------------------
+# 培训编班 / 考试计划 / 成绩（M4 第二段，全部协会人工动作）
+# ---------------------------------------------------------------------------
+@login_required
+def class_list(request):
+    _association_only(request)
+    batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
+    form = ClassForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        batch_id = request.POST.get("batch_id") or (batches[0].id if batches else "")
+        if not batch_id:
+            messages.error(request, "还没有报名批次，先建「培训报名年」")
+        else:
+            batch = get_object_or_404(PxbmBatch, pk=batch_id)
+            try:
+                class_obj = services.create_class(
+                    actor=request.user, batch=batch, **form.as_payload(), ip=_ip(request)
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc)
+            else:
+                messages.success(request, f"已建班级：{class_obj.name}")
+                return redirect("enrollment:class-detail", pk=class_obj.id)
+
+    rows = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")[:200]
+    return render(
+        request,
+        "enrollment/classes.html",
+        {
+            "rows": rows,
+            "batches": batches,
+            "form": form,
+            "selected_batch": request.POST.get("batch_id") or (batches[0].id if batches else ""),
+        },
+    )
+
+
+@login_required
+def class_detail(request, pk: str):
+    _association_only(request)
+    class_obj = get_object_or_404(PxbmClass, pk=pk)
+    members = list(
+        Application.objects.filter(pxbm__class_id=pk)
+        .select_related("pxbm")
+        .order_by("pxbm__xm")
+    )
+    candidate_qs = (
+        Application.objects.filter(
+            state=Application.STATE_APPROVED,
+            pxbm__km_code=class_obj.km_code,
+            pxbm__yyyy=class_obj.yyyy,
+            pxbm__djc=class_obj.djc,
+        )
+        .exclude(pxbm__class_id=pk)
+        .select_related("pxbm")
+        .order_by("pxbm__xm")
+    )
+    candidates = [
+        app
+        for app in candidate_qs
+        if app.stage in ("", Application.STAGE_ASSIGNED)
+    ]
+
+    uids = [m.pxbm.u_id for m in members if m.pxbm.u_id]
+    latest_score: dict[str, KsglKscjPxz] = {}
+    for score in KsglKscjPxz.objects.filter(mid=class_obj.mid or "", u_id__in=uids).order_by("addt"):
+        latest_score[score.u_id] = score
+
+    return render(
+        request,
+        "enrollment/class_detail.html",
+        {
+            "class_obj": class_obj,
+            "member_rows": [
+                {"app": app, "score": latest_score.get(app.pxbm.u_id)} for app in members
+            ],
+            "candidates": candidates,
+            "plans": class_obj.exam_plans.select_related("kscc").order_by("-created_at"),
+        },
+    )
+
+
+@login_required
+@require_POST
+def class_assign(request, pk: str):
+    _association_only(request)
+    class_obj = get_object_or_404(PxbmClass, pk=pk)
+    application = get_object_or_404(
+        Application.objects.select_related("pxbm"), pk=request.POST.get("application_id") or ""
+    )
+    try:
+        services.assign_to_class(
+            application, class_obj=class_obj, actor=request.user, ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, f"已编入班级：{class_obj.name}")
+    return redirect("enrollment:class-detail", pk=class_obj.id)
+
+
+@login_required
+@require_POST
+def class_mark_trained(request, pk: str):
+    _association_only(request)
+    class_obj = get_object_or_404(PxbmClass, pk=pk)
+    application = get_object_or_404(
+        Application.objects.select_related("pxbm"), pk=request.POST.get("application_id") or ""
+    )
+    try:
+        services.mark_trained(
+            application,
+            actor=request.user,
+            attended=request.POST.get("attended") == "1",
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "培训情况已登记")
+    return redirect("enrollment:class-detail", pk=class_obj.id)
+
+
+@login_required
+def exam_list(request):
+    _association_only(request)
+    form = ExamPlanForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        class_obj = get_object_or_404(PxbmClass, pk=form.cleaned_data["class_id"])
+        try:
+            plan = services.create_exam_plan(
+                actor=request.user, class_obj=class_obj, **form.as_payload(), ip=_ip(request)
+            )
+        except ValidationError as exc:
+            form.add_error(None, exc)
+        else:
+            messages.success(request, f"已生成考试计划：考场 {plan.kscc.cc_bh}")
+            return redirect("enrollment:exam-detail", pk=plan.id)
+
+    return render(
+        request,
+        "enrollment/exams.html",
+        {
+            "form": form,
+            "classes": PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")[:200],
+            "rows": ExamPlan.objects.select_related("kscc", "class_obj").order_by("-created_at")[:200],
+        },
+    )
+
+
+@login_required
+def exam_detail(request, pk: str):
+    _association_only(request)
+    plan = get_object_or_404(ExamPlan.objects.select_related("kscc", "class_obj"), pk=pk)
+    class_obj = plan.class_obj
+    members = []
+    if class_obj is not None:
+        members = list(
+            Application.objects.filter(pxbm__class_id=class_obj.id)
+            .select_related("pxbm")
+            .order_by("pxbm__xm")
+        )
+    latest_score: dict[str, KsglKscjPxz] = {}
+    for score in KsglKscjPxz.objects.filter(kscc_id=plan.kscc_id).order_by("addt"):
+        latest_score[score.u_id] = score
+    return render(
+        request,
+        "enrollment/exam_detail.html",
+        {
+            "plan": plan,
+            "kscc": plan.kscc,
+            "class_obj": class_obj,
+            "member_rows": [
+                {"app": app, "score": latest_score.get(app.pxbm.u_id)} for app in members
+            ],
+        },
+    )
+
+
+@login_required
+@require_POST
+def score_record(request, pk: str):
+    _association_only(request)
+    plan = get_object_or_404(ExamPlan.objects.select_related("kscc"), pk=pk)
+    application = get_object_or_404(
+        Application.objects.select_related("pxbm"), pk=request.POST.get("application_id") or ""
+    )
+    try:
+        services.record_score(
+            application,
+            actor=request.user,
+            result=request.POST.get("result", ""),
+            score=request.POST.get("score") or None,
+            exam_plan=plan,
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "成绩已录入")
+    return redirect("enrollment:exam-detail", pk=plan.id)
