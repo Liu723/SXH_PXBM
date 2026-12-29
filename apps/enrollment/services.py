@@ -21,6 +21,7 @@ from datetime import date, datetime
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import (
@@ -30,6 +31,10 @@ from .models import (
     CertificateChange,
     CertificateNumberLedger,
     CertificateSubject,
+    EduBatch,
+    EduEnrollment,
+    EduTask,
+    EduTaskItem,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -1537,7 +1542,7 @@ def issue_certificates(
 
 @transaction.atomic
 def renew_by_education(
-    id_no: str, *, actor, edu_major: str = "", ip: str = ""
+    id_no: str, *, actor, edu_major: str = "", credit: str = "", ip: str = ""
 ) -> Certificate:
     """继续教育换证：沿用原证书版本与编号，不重新取号。"""
     value = (id_no or "").strip().upper()
@@ -1569,7 +1574,12 @@ def renew_by_education(
         change_type=CertificateChange.TYPE_EDUCATION,
         subjects=kmm_text,
         edu_major=edu_major,
-        content=f"继续教育换证（沿用编号 {cert.hgz_no}）",
+        credit=credit,
+        content=(
+            f"继续教育：{edu_major}" if edu_major else "继续教育换证"
+        )
+        + (f"（{credit} 学分）" if credit else "")
+        + f"；沿用编号 {cert.hgz_no}",
         ip=ip,
     )
     _audit(
@@ -2431,3 +2441,368 @@ def import_cert_changes(payload: bytes, *, actor, ip: str = "") -> dict:
         ip=ip,
     )
     return {"ok": len(created), "failed": len(errors), "errors": errors, "created": created}
+
+
+# ---------------------------------------------------------------------------
+# 继续教育批次与一键批量换证（M8）
+#
+# 现网链路是「Excel 名单 → 脚本换证 → redis 队列出 PDF」三段人工操作；
+# 这里收敛为一个批次任务：建批次 → 报名（当前证书持有人，可重复报名）→
+# 登记培训结果（五值）→ 一键批量换证（沿用编号/版本、次数 +1、写「继续教育」
+# 变更记录、重出 PDF），明细逐人落库，失败可重试。
+# 对外 `GET /api/v1/association/gen_single_certificate` 行为不变。
+# ---------------------------------------------------------------------------
+EDU_RESULTS = {value for value, _ in EduEnrollment.RESULT_CHOICES}
+
+# 批次状态只能按 未开放 → 报名中 → 已截止 推进；已截止可重新开放补报
+EDU_STATE_TRANSITIONS = {
+    EduBatch.STATE_DRAFT: {EduBatch.STATE_ENROLLING},
+    EduBatch.STATE_ENROLLING: {EduBatch.STATE_CLOSED},
+    EduBatch.STATE_CLOSED: {EduBatch.STATE_ENROLLING},
+}
+
+
+def _next_edu_batch_no(yyyy: str) -> str:
+    """批次号 `JXJY<年度>-<两位序号>`（继续教育缩写，与公示批次号区分）。"""
+    prefix = f"JXJY{yyyy}"
+    seq = 1
+    for code in EduBatch.objects.filter(batch_no__startswith=prefix).values_list(
+        "batch_no", flat=True
+    ):
+        tail = code[len(prefix):].lstrip("-")
+        if tail.isdigit():
+            seq = max(seq, int(tail) + 1)
+    return f"{prefix}-{seq:02d}"
+
+
+@transaction.atomic
+def create_edu_batch(*, actor, title: str = "", yyyy: str = "", major: str = "", note: str = "", ip: str = "") -> EduBatch:
+    """建继续教育批次（默认「未开放报名」）。"""
+    year = (yyyy or str(timezone.localdate().year)).strip()
+    if not (len(year) == 4 and year.isdigit()):
+        raise ValidationError("年度必须是 4 位数字，如 2026")
+    batch = EduBatch.objects.create(
+        batch_no=_next_edu_batch_no(year),
+        yyyy=year,
+        title=(title or f"{year} 年继续教育").strip()[:120],
+        major=(major or "").strip()[:60],
+        note=(note or "").strip()[:200],
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_BATCH_CREATE,
+        object_type=AuditLog.OBJECT_EDU_BATCH,
+        object_id=batch.id,
+        to_state=batch.state,
+        basis=batch.batch_no,
+        detail={"名称": batch.title, "年度": batch.yyyy, "默认专业": batch.major},
+        ip=ip,
+    )
+    return batch
+
+
+@transaction.atomic
+def set_edu_batch_state(batch: EduBatch, state: str, *, actor, ip: str = "") -> EduBatch:
+    """批次状态推进：未开放 → 报名中 → 已截止（已截止可重新开放补报）。"""
+    if state not in {value for value, _ in EduBatch.STATE_CHOICES}:
+        raise ValidationError("批次状态不合法")
+    allowed = EDU_STATE_TRANSITIONS.get(batch.state, set())
+    if state not in allowed:
+        raise ValidationError(
+            f"批次不能从「{batch.get_state_display()}」直接变为「"
+            + dict(EduBatch.STATE_CHOICES)[state]
+            + "」"
+        )
+    from_state = batch.state
+    batch.state = state
+    now = timezone.now()
+    if state == EduBatch.STATE_ENROLLING:
+        batch.opened_at = batch.opened_at or now
+        batch.closed_at = None
+    else:
+        batch.closed_at = now
+    batch.save(update_fields=["state", "opened_at", "closed_at"])
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_BATCH_STATE,
+        object_type=AuditLog.OBJECT_EDU_BATCH,
+        object_id=batch.id,
+        from_state=from_state,
+        to_state=state,
+        basis=batch.batch_no,
+        detail={"名称": batch.title},
+        ip=ip,
+    )
+    return batch
+
+
+def edu_candidates(batch: EduBatch, keyword: str = "", *, limit: int = 500):
+    """报名对象 = 当前证书持有人（证书有效且还有未撤销科目），排除本批次已报名。"""
+    enrolled = EduEnrollment.objects.filter(batch=batch).values("certificate_id")
+    queryset = (
+        Certificate.objects.filter(state=Certificate.STATE_VALID)
+        .filter(
+            subjects__state__in=(
+                CertificateSubject.STATE_PRE_ISSUED,
+                CertificateSubject.STATE_ISSUED,
+            )
+        )
+        .exclude(id__in=enrolled)
+        .distinct()
+        .order_by("xm", "hgz_no")
+    )
+    text = (keyword or "").strip()
+    if text:
+        queryset = queryset.filter(
+            Q(xm__icontains=text) | Q(sfzhm__icontains=text) | Q(hgz_no__icontains=text)
+        )
+    return queryset[:limit]
+
+
+@transaction.atomic
+def enroll_edu(batch: EduBatch, certificate_ids, *, actor, major: str = "", ip: str = "") -> dict:
+    """从「当前证书持有人」里批量报名；同一批次内重复勾选按跳过处理。"""
+    if batch.state != EduBatch.STATE_ENROLLING:
+        raise ValidationError("批次不在「报名中」，请先开放报名")
+    ids = [value for value in certificate_ids if value]
+    if not ids:
+        raise ValidationError("请先勾选要报名的人员")
+    certificates = list(Certificate.objects.filter(id__in=ids).order_by("xm"))
+    if not certificates:
+        raise ValidationError("勾选的人员都没有证书")
+
+    created: list[EduEnrollment] = []
+    skipped = 0
+    for cert in certificates:
+        enrollment, is_new = EduEnrollment.objects.get_or_create(
+            batch=batch,
+            certificate=cert,
+            defaults={
+                "sfzhm": cert.sfzhm,
+                "xm": cert.xm,
+                "hgz_no": cert.hgz_no,
+                "major": (major or batch.major or "")[:60],
+                "enrolled_by": actor if getattr(actor, "pk", None) else None,
+            },
+        )
+        if is_new:
+            created.append(enrollment)
+        else:
+            skipped += 1
+
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_ENROLL,
+        object_type=AuditLog.OBJECT_EDU_BATCH,
+        object_id=batch.id,
+        to_state=batch.state,
+        basis=batch.batch_no,
+        detail={
+            "新增": len(created),
+            "跳过": skipped,
+            "姓名": [row.xm for row in created][:20],
+            "专业": (major or batch.major or ""),
+        },
+        ip=ip,
+    )
+    return {"created": created, "skipped": skipped}
+
+
+@transaction.atomic
+def record_edu_result(
+    enrollment: EduEnrollment,
+    *,
+    actor,
+    result: str,
+    credit: str = "",
+    trained_at=None,
+    note: str = "",
+    ip: str = "",
+) -> EduEnrollment:
+    """登记继续教育培训结果（宜搭 `selectField_lol5numl` 五值）。"""
+    if result not in EDU_RESULTS:
+        raise ValidationError("培训结果只能是未培训 / 完成 / 未完成 / 缺堂 / 违纪")
+    from_state = enrollment.state
+    enrollment.result = result
+    enrollment.credit = (credit or "").strip()[:20]
+    enrollment.note = (note or "").strip()[:200]
+    if result == EduEnrollment.RESULT_UNTRAINED:
+        enrollment.state = EduEnrollment.STATE_ENROLLED
+        enrollment.trained_at = None
+    else:
+        enrollment.state = EduEnrollment.STATE_TRAINED
+        enrollment.trained_at = _parse_change_date(trained_at) or timezone.localdate()
+    enrollment.save(
+        update_fields=["result", "credit", "note", "state", "trained_at", "updated_at"]
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_RESULT,
+        object_type=AuditLog.OBJECT_EDU_BATCH,
+        object_id=enrollment.batch_id,
+        from_state=from_state,
+        to_state=enrollment.state,
+        basis=f"{enrollment.xm} {enrollment.get_result_display()}",
+        detail={
+            "批次": enrollment.batch.batch_no,
+            "姓名": enrollment.xm,
+            "培训结果": enrollment.get_result_display(),
+            "学分": enrollment.credit,
+        },
+        ip=ip,
+    )
+    return enrollment
+
+
+def _refresh_edu_task(task: EduTask) -> EduTask:
+    success = task.items.filter(state=EduTaskItem.STATE_SUCCESS).count()
+    failed = task.items.filter(state=EduTaskItem.STATE_FAILED).count()
+    pending = task.items.filter(state=EduTaskItem.STATE_PENDING).count()
+    task.success = success
+    task.failed = failed
+    if pending:
+        task.state = EduTask.STATE_RUNNING
+    elif failed and success:
+        task.state = EduTask.STATE_PARTIAL
+    elif failed:
+        task.state = EduTask.STATE_FAILED
+    else:
+        task.state = EduTask.STATE_SUCCESS
+    task.finished_at = None if pending else timezone.now()
+    task.save(update_fields=["state", "success", "failed", "finished_at"])
+    return task
+
+
+def _process_edu_item(item: EduTaskItem, *, task: EduTask, actor, ip: str = "") -> None:
+    """单个换证明细：换证 + 重出 PDF 放在一个事务里，失败整体回滚可重试。"""
+    item.attempts += 1
+    try:
+        with transaction.atomic():
+            cert = renew_by_education(
+                item.sfzhm, actor=actor, edu_major=item.major, credit=item.credit, ip=ip
+            )
+            pdf = cert_pdf.render_certificate_pdf(cert)
+            storage = cert_storage.get_storage()
+            storage.put(cert_storage.pdf_key(cert.sfzhm), pdf)
+    except ValidationError as exc:
+        item.state = EduTaskItem.STATE_FAILED
+        item.error = "；".join(exc.messages)[:200]
+        item.save(update_fields=["state", "attempts", "error"])
+        return
+    except cert_pdf.CertificateError as exc:
+        item.state = EduTaskItem.STATE_FAILED
+        item.error = str(exc)[:200]
+        item.save(update_fields=["state", "attempts", "error"])
+        return
+    except Exception as exc:  # noqa: BLE001 - 明细失败要落原因，不能中断整批
+        item.state = EduTaskItem.STATE_FAILED
+        item.error = f"换证异常：{exc.__class__.__name__}"[:200]
+        item.save(update_fields=["state", "attempts", "error"])
+        return
+
+    renewed_at = timezone.now()
+    item.state = EduTaskItem.STATE_SUCCESS
+    item.error = ""
+    item.renewed_at = renewed_at
+    item.save(update_fields=["state", "attempts", "error", "renewed_at"])
+    EduEnrollment.objects.filter(pk=item.enrollment_id).update(
+        renewed_at=renewed_at, renewed_task=task
+    )
+
+
+def _run_edu_items(task: EduTask, *, actor, ip: str = "") -> None:
+    items = list(
+        task.items.select_related("enrollment", "certificate")
+        .filter(state=EduTaskItem.STATE_PENDING)
+        .order_by("xm")
+    )
+    for item in items:
+        _process_edu_item(item, task=task, actor=actor, ip=ip)
+    _refresh_edu_task(task)
+
+
+@transaction.atomic
+def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
+    """一键批量换证：培训结果=完成且尚未换证的人，逐人换证并重出 PDF。"""
+    if batch.state == EduBatch.STATE_DRAFT:
+        raise ValidationError("批次还没开放报名，不能换证")
+    targets = list(
+        batch.enrollments.filter(
+            result=EduEnrollment.RESULT_DONE, renewed_at__isnull=True
+        )
+        .select_related("certificate")
+        .order_by("xm")
+    )
+    if not targets:
+        raise ValidationError("没有可换证的人员（需培训结果=完成且尚未换证）")
+
+    task = EduTask.objects.create(
+        batch=batch,
+        total=len(targets),
+        started_by=actor if getattr(actor, "pk", None) else None,
+        note=(batch.title or batch.batch_no)[:200],
+    )
+    EduTaskItem.objects.bulk_create(
+        [
+            EduTaskItem(
+                task=task,
+                enrollment=enrollment,
+                certificate=enrollment.certificate,
+                sfzhm=enrollment.sfzhm,
+                xm=enrollment.xm,
+                major=enrollment.major,
+                credit=enrollment.credit,
+            )
+            for enrollment in targets
+        ]
+    )
+    _run_edu_items(task, actor=actor, ip=ip)
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_TASK_RUN,
+        object_type=AuditLog.OBJECT_EDU_TASK,
+        object_id=task.id,
+        to_state=task.state,
+        basis=batch.batch_no,
+        detail={
+            "目标": task.total,
+            "成功": task.success,
+            "失败": task.failed,
+            "失败明细": [
+                f"{item.xm}：{item.error}"
+                for item in task.items.filter(state=EduTaskItem.STATE_FAILED)[:10]
+            ],
+        },
+        ip=ip,
+    )
+    return task
+
+
+@transaction.atomic
+def retry_edu_task(task: EduTask, *, actor, ip: str = "") -> EduTask:
+    """只重试失败明细：已成功的不会重复换证（报名行上的 renewed_at 拦住重跑）。"""
+    if task.state not in (EduTask.STATE_PARTIAL, EduTask.STATE_FAILED):
+        raise ValidationError("只有「部分失败 / 全部失败」的任务可以重试")
+    failed = task.items.filter(state=EduTaskItem.STATE_FAILED)
+    if not failed.exists():
+        raise ValidationError("没有失败的明细需要重试")
+    failed.update(state=EduTaskItem.STATE_PENDING, error="")
+    _run_edu_items(task, actor=actor, ip=ip)
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_EDU_TASK_RETRY,
+        object_type=AuditLog.OBJECT_EDU_TASK,
+        object_id=task.id,
+        to_state=task.state,
+        basis=task.batch.batch_no,
+        detail={"成功": task.success, "失败": task.failed},
+        ip=ip,
+    )
+    return task

@@ -60,6 +60,10 @@
     .badge-valid, .badge-issued { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
     .badge-pre_issued { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
     .badge-revoked { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+    .badge-enrolling, .badge-success, .badge-trained { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
+    .badge-closed, .badge-enrolled, .badge-pending { color: var(--muted); }
+    .badge-running, .badge-partial { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
+    .badge-failed { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
     .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; font-size: 13px; }
     .kv dt { color: var(--muted); }
     .kv dd { margin: 0; }
@@ -86,6 +90,7 @@
       <a href="{% url 'enrollment:op-recalls' %}">待撤证</a>
       <a href="{% url 'enrollment:cert-list' %}">证书台账</a>
       <a href="{% url 'enrollment:cert-changes' %}">变更记录</a>
+      <a href="{% url 'enrollment:edu-batches' %}">继续教育</a>
     {% else %}
       <a href="{% url 'enrollment:my-list' %}">我的报名</a>
       <a href="{% url 'enrollment:create' %}">新建报名</a>

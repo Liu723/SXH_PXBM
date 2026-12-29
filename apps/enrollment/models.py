@@ -512,6 +512,12 @@ class AuditLog(models.Model):
     ACTION_OP_PUBLICITY_START = "op_publicity_start"
     ACTION_OP_PUBLICITY_CONFIRM = "op_publicity_confirm"
     ACTION_OP_RECALL = "op_recall"
+    ACTION_EDU_BATCH_CREATE = "edu_batch_create"
+    ACTION_EDU_BATCH_STATE = "edu_batch_state"
+    ACTION_EDU_ENROLL = "edu_enroll"
+    ACTION_EDU_RESULT = "edu_result"
+    ACTION_EDU_TASK_RUN = "edu_task_run"
+    ACTION_EDU_TASK_RETRY = "edu_task_retry"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -551,6 +557,12 @@ class AuditLog(models.Model):
         (ACTION_OP_PUBLICITY_START, "实操结果开始公示"),
         (ACTION_OP_PUBLICITY_CONFIRM, "实操结果公示确认"),
         (ACTION_OP_RECALL, "实操不合格撤证"),
+        (ACTION_EDU_BATCH_CREATE, "新建继续教育批次"),
+        (ACTION_EDU_BATCH_STATE, "继续教育批次状态"),
+        (ACTION_EDU_ENROLL, "继续教育报名"),
+        (ACTION_EDU_RESULT, "登记继续教育结果"),
+        (ACTION_EDU_TASK_RUN, "一键批量换证"),
+        (ACTION_EDU_TASK_RETRY, "换证失败重试"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -565,6 +577,8 @@ class AuditLog(models.Model):
     OBJECT_OP_SCORE = "op_score"
     OBJECT_OP_PUBLICITY = "op_publicity"
     OBJECT_OP_RECALL = "op_recall"
+    OBJECT_EDU_BATCH = "edu_batch"
+    OBJECT_EDU_TASK = "edu_task"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
@@ -578,6 +592,8 @@ class AuditLog(models.Model):
         (OBJECT_OP_SCORE, "实操成绩"),
         (OBJECT_OP_PUBLICITY, "实操结果公示"),
         (OBJECT_OP_RECALL, "待撤证清单"),
+        (OBJECT_EDU_BATCH, "继续教育批次"),
+        (OBJECT_EDU_TASK, "批量换证任务"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -1724,3 +1740,265 @@ class CertificateChange(models.Model):
             },
             ensure_ascii=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# 继续教育批次与一键批量换证（M8）
+#
+# 现网是「Excel 名单 + 脚本 + redis 队列」三段人工链路；新系统收敛成：
+# 建批次（报名中）→ 从当前证书持有人里报名（可重复报名/重新培训）→
+# 逐人登记培训结果（宜搭 `selectField_lol5numl` 五值）→ 一键批量换证任务
+# （沿用编号与版本、换证次数 +1、写「继续教育」变更记录、重出 PDF），
+# 任务有明细与失败重试。对外单条接口 `gen_single_certificate` 行为不变。
+# ---------------------------------------------------------------------------
+class EduBatch(models.Model):
+    """继续教育批次：一个批次 = 一轮培训（可对应 2024 年那种没做完的补报轮次）。"""
+
+    STATE_DRAFT = "draft"
+    STATE_ENROLLING = "enrolling"
+    STATE_CLOSED = "closed"
+    STATE_CHOICES = [
+        (STATE_DRAFT, "未开放报名"),
+        (STATE_ENROLLING, "报名中"),
+        (STATE_CLOSED, "已截止"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch_no = models.CharField("继续教育批次号", max_length=32, unique=True)
+    yyyy = models.CharField("年度", max_length=4, blank=True, default="")
+    title = models.CharField("批次名称", max_length=120, blank=True, default="")
+    major = models.CharField("默认继续教育专业", max_length=60, blank=True, default="")
+    state = models.CharField(
+        "批次状态", max_length=16, choices=STATE_CHOICES, default=STATE_DRAFT
+    )
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="created_by_id",
+        related_name="enroll_edu_batches",
+        verbose_name="创建人",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    opened_at = models.DateTimeField("开放报名时间", null=True, blank=True)
+    closed_at = models.DateTimeField("截止报名时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_edu_batch"
+        verbose_name = "继续教育批次"
+        verbose_name_plural = "继续教育批次"
+        indexes = [
+            models.Index(fields=["state", "yyyy"], name="idx_edu_batch_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.batch_no} {self.get_state_display()}"
+
+
+class EduEnrollment(models.Model):
+    """继续教育报名：一人（一张证）× 一个批次一行，可跨批次重复报名/重新培训。"""
+
+    RESULT_UNTRAINED = "untrained"
+    RESULT_DONE = "done"
+    RESULT_UNDONE = "undone"
+    RESULT_ABSENT = "absent"
+    RESULT_BREACH = "breach"
+    # 与宜搭 `selectField_lol5numl`（继续教育培训结果）一致的五值
+    RESULT_CHOICES = [
+        (RESULT_UNTRAINED, "未培训"),
+        (RESULT_DONE, "完成"),
+        (RESULT_UNDONE, "未完成"),
+        (RESULT_ABSENT, "缺堂"),
+        (RESULT_BREACH, "违纪"),
+    ]
+
+    STATE_ENROLLED = "enrolled"
+    STATE_TRAINED = "trained"
+    STATE_CHOICES = [
+        (STATE_ENROLLED, "已报名"),
+        (STATE_TRAINED, "已登记结果"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch = models.ForeignKey(
+        EduBatch,
+        on_delete=models.CASCADE,
+        db_column="batch_id",
+        related_name="enrollments",
+        verbose_name="继续教育批次",
+    )
+    certificate = models.ForeignKey(
+        Certificate,
+        on_delete=models.CASCADE,
+        db_column="certificate_id",
+        related_name="edu_enrollments",
+        verbose_name="证书",
+    )
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    hgz_no = models.CharField("合格证编号", max_length=32, blank=True, default="")
+    major = models.CharField("继续教育专业", max_length=60, blank=True, default="")
+    result = models.CharField(
+        "培训结果", max_length=16, choices=RESULT_CHOICES, default=RESULT_UNTRAINED
+    )
+    credit = models.CharField("学分", max_length=20, blank=True, default="")
+    state = models.CharField(
+        "报名状态", max_length=16, choices=STATE_CHOICES, default=STATE_ENROLLED
+    )
+    trained_at = models.DateField("培训日期", null=True, blank=True)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    renewed_at = models.DateTimeField("最近换证时间", null=True, blank=True)
+    renewed_task = models.ForeignKey(
+        "EduTask",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="renewed_task_id",
+        related_name="renewed_enrollments",
+        verbose_name="最近换证任务",
+    )
+    enrolled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="enrolled_by_id",
+        related_name="enroll_edu_enrollments",
+        verbose_name="报名人",
+    )
+    enrolled_at = models.DateTimeField("报名时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_edu_enrollment"
+        verbose_name = "继续教育报名"
+        verbose_name_plural = "继续教育报名"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["batch", "certificate"], name="uniq_edu_batch_cert"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["sfzhm"], name="idx_edu_enroll_sfzhm"),
+            models.Index(fields=["batch", "result"], name="idx_edu_enroll_result"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.batch.batch_no} {self.get_result_display()}"
+
+
+class EduTask(models.Model):
+    """一键批量换证任务：一次运行 = 一个任务，逐人明细在 `EduTaskItem`。"""
+
+    STATE_RUNNING = "running"
+    STATE_SUCCESS = "success"
+    STATE_PARTIAL = "partial"
+    STATE_FAILED = "failed"
+    STATE_CHOICES = [
+        (STATE_RUNNING, "执行中"),
+        (STATE_SUCCESS, "全部成功"),
+        (STATE_PARTIAL, "部分失败"),
+        (STATE_FAILED, "全部失败"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch = models.ForeignKey(
+        EduBatch,
+        on_delete=models.CASCADE,
+        db_column="batch_id",
+        related_name="tasks",
+        verbose_name="继续教育批次",
+    )
+    state = models.CharField(
+        "任务状态", max_length=16, choices=STATE_CHOICES, default=STATE_RUNNING
+    )
+    total = models.PositiveIntegerField("目标人数", default=0)
+    success = models.PositiveIntegerField("成功人数", default=0)
+    failed = models.PositiveIntegerField("失败人数", default=0)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="started_by_id",
+        related_name="enroll_edu_tasks",
+        verbose_name="发起人",
+    )
+    started_at = models.DateTimeField("开始时间", auto_now_add=True)
+    finished_at = models.DateTimeField("结束时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_edu_task"
+        verbose_name = "批量换证任务"
+        verbose_name_plural = "批量换证任务"
+        indexes = [
+            models.Index(fields=["batch", "state"], name="idx_edu_task_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.batch.batch_no} {self.get_state_display()} {self.success}/{self.total}"
+
+
+class EduTaskItem(models.Model):
+    """批量换证明细：一人一行，失败原因与重试次数都留在这里。"""
+
+    STATE_PENDING = "pending"
+    STATE_SUCCESS = "success"
+    STATE_FAILED = "failed"
+    STATE_CHOICES = [
+        (STATE_PENDING, "待处理"),
+        (STATE_SUCCESS, "换证成功"),
+        (STATE_FAILED, "换证失败"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    task = models.ForeignKey(
+        EduTask,
+        on_delete=models.CASCADE,
+        db_column="task_id",
+        related_name="items",
+        verbose_name="任务",
+    )
+    enrollment = models.ForeignKey(
+        EduEnrollment,
+        on_delete=models.CASCADE,
+        db_column="enrollment_id",
+        related_name="task_items",
+        verbose_name="报名记录",
+    )
+    certificate = models.ForeignKey(
+        Certificate,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="certificate_id",
+        related_name="edu_task_items",
+        verbose_name="证书",
+    )
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    major = models.CharField("继续教育专业", max_length=60, blank=True, default="")
+    credit = models.CharField("学分", max_length=20, blank=True, default="")
+    state = models.CharField(
+        "明细状态", max_length=16, choices=STATE_CHOICES, default=STATE_PENDING
+    )
+    attempts = models.PositiveSmallIntegerField("尝试次数", default=0)
+    error = models.CharField("失败原因", max_length=200, blank=True, default="")
+    renewed_at = models.DateTimeField("换证时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_edu_task_item"
+        verbose_name = "批量换证明细"
+        verbose_name_plural = "批量换证明细"
+        constraints = [
+            models.UniqueConstraint(fields=["task", "enrollment"], name="uniq_edu_task_item")
+        ]
+        indexes = [
+            models.Index(fields=["state"], name="idx_edu_item_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.get_state_display()}"

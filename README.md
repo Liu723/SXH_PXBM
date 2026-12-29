@@ -602,6 +602,78 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - Excel 导入只收 `.xlsx`（单工作表、首行表头），不提供模板下载
 - 变更记录隐藏（`变更记录隐藏`）目前只是枚举值，没有「对扫码页隐藏某条」的过滤逻辑
 
+## 继续教育批次与一键批量换证（M8）
+
+现网继续教育换证是**三段人工链路**：整理 Excel 名单 → 脚本 `update_by_seachdata` 改状态 →
+`load_to_queue` 推 redis 队列出 PDF。新系统收敛成一个**批次任务**：
+
+建批次（未开放 → 报名中 → 已截止）→ 从「当前证书持有人」里报名（可重复报名、重新培训，
+2024 年没做完的人可补报）→ 逐人登记培训结果（五值）→ **一键批量换证**（沿用原编号与原版本、
+换证次数 +1、自动写一条「继续教育」变更记录含专业与学分、重出 PDF），明细逐人落库、失败可重试。
+
+对外 `GET /api/v1/association/gen_single_certificate?id_no=` **行为不变**（仍按身份证单条重出 PDF）。
+
+### 培训结果枚举（与宜搭一致）
+
+`未培训` / `完成` / `未完成` / `缺堂` / `违纪`（宜搭 `selectField_lol5numl`）。
+只读探查发现该 fieldId 在表单里被多个组件复用（另有 `弃培` / `未考试` / `合格` / `不合格` / `缺考`
+一组，属于考试结果组件），本系统只按「继续教育培训结果」这 5 个值落库。
+
+### 新增表
+
+| 表 | 说明 |
+|---|---|
+| `enroll_edu_batch` | 继续教育批次：`batch_no` 形如 `JXJY2026-01`、年度、默认专业、三态（draft/enrolling/closed）、开放/截止时间 |
+| `enroll_edu_enrollment` | 报名：`(batch, certificate)` 唯一，`result` 五值、`credit`、`trained_at`、`state`（enrolled/trained）、`renewed_at` / `renewed_task` 防重复换证 |
+| `enroll_edu_task` | 批量换证任务：`state`（running/success/partial/failed）、`total/success/failed`、起止时间 |
+| `enroll_edu_task_item` | 任务明细：一人一行，`state`（pending/success/failed）、`attempts`、`error`、`renewed_at`；`(task, enrollment)` 唯一 |
+
+### 服务与页面
+
+| 服务（[services.py](apps/enrollment/services.py)） | 说明 |
+|---|---|
+| `create_edu_batch()` / `set_edu_batch_state()` | 批次号按年度自增；状态只能 未开放 → 报名中 → 已截止，已截止可重新开放补报 |
+| `edu_candidates()` | 报名对象 = 当前证书持有人（证书有效且有未撤销科目），排除本批次已报名 |
+| `enroll_edu()` | 批量报名；同批次重复勾选按跳过；换批次可重新报名 |
+| `record_edu_result()` | 五值结果 + 学分 + 培训日期；改回「未培训」会清掉培训日期 |
+| `run_edu_renewal()` | 只对「结果=完成且尚未换证」的人建任务；**逐人换证 + 重出 PDF 在同一事务**，失败整条回滚，不会出现「次数 +1 但没 PDF」 |
+| `retry_edu_task()` | 只重跑失败明细；已成功的不会重复换证（报名行 `renewed_at` 拦重跑） |
+
+| 入口 | 说明 |
+|---|---|
+| `GET /enroll/edu/` | 继续教育批次台账 + 新建批次 |
+| `GET /enroll/edu/<id>/` | 批次详情：开放/截止报名、候选勾选报名、逐人登记结果、一键批量换证、任务历史 |
+| `GET /enroll/edu/tasks/<id>/` | 任务明细（尝试次数、失败原因、换证时间）+ 失败重试 |
+
+审计动作：`edu_batch_create` / `edu_batch_state` / `edu_enroll` / `edu_result` / `edu_task_run` / `edu_task_retry`，
+对象类型 `edu_batch` / `edu_task`。
+
+### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）
+
+```text
+[协会] 继续教育台账 200 含「继续教育批次」：是
+[协会] 新建继续教育批次 200 JXJY2026-01 state=draft 名称=2026 继续教育补报轮
+[协会] 开放报名 200 state=enrolling
+[协会] 批量报名 200 报名数=2 提示=是
+[协会] 登记培训结果 继续教育乙 200 结果=完成 学分=24 state=trained
+[协会] 登记培训结果 继续教育甲 200 结果=完成 学分=24 state=trained
+[协会] 一键批量换证 200 任务=dc498035 state=partial 目标=2 成功=1 失败=1
+  明细 继续教育乙 换证失败 尝试=1 原因=未找到人员照片
+  明细 继续教育甲 换证成功 尝试=1 原因=-
+[协会] 甲换证 renew_count=1 编号=浙质检900001（沿用） PDF=有
+       变更记录=继续教育：主体结构工程现场检测（24 学分）；沿用编号 浙质检900001
+[协会] 失败重试 200 state=success 成功=2 失败=0 乙 renew_count=1 PDF=有
+[协会] 二次一键换证（应无可换证）200 提示=是
+[接口] 单条换证接口保持不变 code=200 data=http://127.0.0.1/enroll/cert-pdf/330101199505051234/
+```
+
+### 本节缺口
+
+- 结果登记是**逐人表单**，没做 Excel 批量导入（本批人数通常几十人，导入可后续加）
+- 任务在请求内同步执行（逐人渲染 PDF），没有后台队列；人数上千时需要换任务队列
+- 「未完成 / 缺堂 / 违纪」只记录不过滤：这些人不能换证，但系统不自动发起补培
+- 学分只存文本，不校验数值范围（现网也是文本）
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

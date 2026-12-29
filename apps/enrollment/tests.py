@@ -31,6 +31,10 @@ from .models import (
     CertificateChange,
     CertificateNumberLedger,
     CertificateSubject,
+    EduBatch,
+    EduEnrollment,
+    EduTask,
+    EduTaskItem,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -1984,3 +1988,261 @@ class CertificateChangeTests(TestCase):
         self._cert()
         resp = self._add()
         self.assertEqual(resp.status_code, 403)
+
+
+class EduRenewalTests(TestCase):
+    """M8：继续教育批次报名 → 五值培训结果 → 一键批量换证任务（明细 + 重试）。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.assoc = User.objects.create_user("assoc-m8", password="pw-assoc", is_staff=True)
+        cls.org_user = User.objects.create_user("org-m8", password="pw-org")
+        UnitAccount.objects.create(user=cls.org_user, dwid="dw-m8", dwm="继续教育检测有限公司")
+
+    def setUp(self):
+        self.client.force_login(self.assoc)
+        self.media = tempfile.mkdtemp()
+        self.media_override = override_settings(
+            MEDIA_ROOT=self.media,
+            CERT_PDF_STORAGE="local",
+            CERT_PDF_CONVERTER="apps.enrollment.cert_pdf.placeholder_convert",
+        )
+        self.media_override.enable()
+
+    def tearDown(self):
+        self.media_override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+
+    # -- helpers ---------------------------------------------------------
+    def _cert(self, sfzhm=ID_MALE_1980, xm="王一", hgz_no="浙质检099201", dwm="继续教育检测有限公司"):
+        cert = Certificate.objects.create(sfzhm=sfzhm, xm=xm, hgz_no=hgz_no, dwm=dwm)
+        CertificateSubject.objects.create(
+            certificate=cert,
+            km_code="01",
+            kmm="材料检测",
+            category="A",
+            state=CertificateSubject.STATE_ISSUED,
+            issued_at=timezone.now(),
+        )
+        return cert
+
+    def _photo(self, sfzhm=ID_MALE_1980, xm="王一"):
+        return PxbmPhoto.objects.create(
+            id=new_id(),
+            xm=xm,
+            sfzhm=sfzhm,
+            photo=PNG_1PX,
+            zt=PxbmPhoto.ZT_PASSED,
+            addt=timezone.now(),
+        )
+
+    def _batch(self, state=EduBatch.STATE_ENROLLING, major="主体结构工程现场检测"):
+        batch = services.create_edu_batch(
+            actor=self.assoc, title="2026 补报轮", yyyy="2026", major=major
+        )
+        if state != EduBatch.STATE_DRAFT:
+            services.set_edu_batch_state(batch, EduBatch.STATE_ENROLLING, actor=self.assoc)
+        return batch
+
+    def _enroll(self, batch, cert, result=EduEnrollment.RESULT_UNTRAINED, credit=""):
+        services.enroll_edu(batch, [cert.id], actor=self.assoc)
+        enrollment = EduEnrollment.objects.get(batch=batch, certificate=cert)
+        if result != EduEnrollment.RESULT_UNTRAINED:
+            services.record_edu_result(
+                enrollment,
+                actor=self.assoc,
+                result=result,
+                credit=credit,
+                trained_at="2026-10-01",
+            )
+        return enrollment
+
+    def _pdf_path(self, sfzhm=ID_MALE_1980) -> Path:
+        return (
+            Path(settings.MEDIA_ROOT)
+            / "cert_pdfs"
+            / "zjgcjs_org"
+            / "practitioner"
+            / sfzhm
+            / "certificate.pdf"
+        )
+
+    # -- 枚举与批次 ------------------------------------------------------
+    def test_result_enum_matches_yida(self):
+        self.assertEqual(
+            [label for _, label in EduEnrollment.RESULT_CHOICES],
+            ["未培训", "完成", "未完成", "缺堂", "违纪"],
+        )
+
+    def test_batch_state_and_candidates(self):
+        cert = self._cert()
+        batch = self._batch(state=EduBatch.STATE_DRAFT)
+        self.assertEqual(batch.batch_no, "JXJY2026-01")
+        self.assertEqual(batch.state, EduBatch.STATE_DRAFT)
+
+        # 草稿态不能报名
+        with self.assertRaises(ValidationError):
+            services.enroll_edu(batch, [cert.id], actor=self.assoc)
+
+        services.set_edu_batch_state(batch, EduBatch.STATE_ENROLLING, actor=self.assoc)
+        self.assertEqual([row.id for row in services.edu_candidates(batch)], [cert.id])
+
+        result = services.enroll_edu(batch, [cert.id], actor=self.assoc)
+        self.assertEqual(len(result["created"]), 1)
+        # 已报名的不再出现在候选里；重复勾选按跳过
+        self.assertEqual(list(services.edu_candidates(batch)), [])
+        again = services.enroll_edu(batch, [cert.id], actor=self.assoc)
+        self.assertEqual(len(again["created"]), 0)
+        self.assertEqual(again["skipped"], 1)
+
+        # 换一个批次可以重新报名 / 重新培训（2024 年没做完的人补报）
+        batch2 = self._batch(major="材料检测")
+        self.assertEqual(batch2.batch_no, "JXJY2026-02")
+        self.assertEqual([row.id for row in services.edu_candidates(batch2)], [cert.id])
+        self.assertEqual(len(services.enroll_edu(batch2, [cert.id], actor=self.assoc)["created"]), 1)
+
+    def test_candidates_exclude_revoked_certificates(self):
+        valid = self._cert()
+        revoked = self._cert(sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099202")
+        revoked.state = Certificate.STATE_REVOKED
+        revoked.save(update_fields=["state"])
+        batch = self._batch()
+        self.assertEqual([row.id for row in services.edu_candidates(batch)], [valid.id])
+
+    def test_record_result_validates_enum(self):
+        cert = self._cert()
+        batch = self._batch()
+        enrollment = self._enroll(batch, cert)
+        with self.assertRaises(ValidationError):
+            services.record_edu_result(enrollment, actor=self.assoc, result="合格")
+        record = services.record_edu_result(
+            enrollment,
+            actor=self.assoc,
+            result=EduEnrollment.RESULT_ABSENT,
+            trained_at="2026-10-02",
+        )
+        self.assertEqual(record.state, EduEnrollment.STATE_TRAINED)
+        self.assertEqual(str(record.trained_at), "2026-10-02")
+        # 改回未培训会清掉培训日期与「已登记结果」
+        record = services.record_edu_result(
+            enrollment, actor=self.assoc, result=EduEnrollment.RESULT_UNTRAINED
+        )
+        self.assertEqual(record.state, EduEnrollment.STATE_ENROLLED)
+        self.assertIsNone(record.trained_at)
+
+    # -- 一键批量换证 ----------------------------------------------------
+    def test_run_renewal_only_completed_people(self):
+        done_cert = self._cert()
+        idle_cert = self._cert(sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099202")
+        self._photo()
+        batch = self._batch()
+        self._enroll(batch, done_cert, result=EduEnrollment.RESULT_DONE, credit="24")
+        self._enroll(batch, idle_cert, result=EduEnrollment.RESULT_UNDONE)
+
+        task = services.run_edu_renewal(batch, actor=self.assoc)
+        self.assertEqual(task.total, 1)
+        self.assertEqual(task.success, 1)
+        self.assertEqual(task.failed, 0)
+        self.assertEqual(task.state, EduTask.STATE_SUCCESS)
+
+        done_cert.refresh_from_db()
+        self.assertEqual(done_cert.renew_count, 1)
+        self.assertEqual(done_cert.hgz_no, "浙质检099201")
+        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_EDUCATION)
+        self.assertEqual(change.edu_major, "主体结构工程现场检测")
+        self.assertEqual(change.credit, "24")
+        self.assertIn("继续教育", change.content)
+        self.assertTrue(self._pdf_path().exists())
+
+        enrollment = EduEnrollment.objects.get(certificate=done_cert)
+        self.assertIsNotNone(enrollment.renewed_at)
+        self.assertEqual(enrollment.renewed_task_id, task.id)
+
+        # 已换证的人不会再次进入换证范围
+        with self.assertRaises(ValidationError):
+            services.run_edu_renewal(batch, actor=self.assoc)
+
+    def test_failed_item_can_be_retried(self):
+        cert = self._cert()  # 故意不建照片：PDF 渲染会报「未找到人员照片」
+        batch = self._batch()
+        self._enroll(batch, cert, result=EduEnrollment.RESULT_DONE, credit="12")
+
+        task = services.run_edu_renewal(batch, actor=self.assoc)
+        self.assertEqual(task.state, EduTask.STATE_FAILED)
+        item = task.items.get()
+        self.assertEqual(item.state, EduTaskItem.STATE_FAILED)
+        self.assertIn("未找到人员照片", item.error)
+        self.assertEqual(item.attempts, 1)
+        cert.refresh_from_db()
+        self.assertEqual(cert.renew_count, 0)  # 事务回滚，没有半途换证
+
+        # 补上照片后重试：只重试失败明细，且不会重复换证
+        self._photo()
+        services.retry_edu_task(task, actor=self.assoc)
+        item.refresh_from_db()
+        self.assertEqual(item.state, EduTaskItem.STATE_SUCCESS)
+        self.assertEqual(item.attempts, 2)
+        self.assertEqual(task.state, EduTask.STATE_SUCCESS)
+        cert.refresh_from_db()
+        self.assertEqual(cert.renew_count, 1)
+        self.assertTrue(self._pdf_path().exists())
+
+    def test_retry_requires_failed_task(self):
+        cert = self._cert()
+        self._photo()
+        batch = self._batch()
+        self._enroll(batch, cert, result=EduEnrollment.RESULT_DONE, credit="8")
+        task = services.run_edu_renewal(batch, actor=self.assoc)
+        with self.assertRaises(ValidationError):
+            services.retry_edu_task(task, actor=self.assoc)
+
+    # -- 页面与对外接口 --------------------------------------------------
+    def test_pages_flow_and_permissions(self):
+        cert = self._cert()
+        self._photo()
+        resp = self.client.post(
+            reverse("enrollment:edu-batch-create"),
+            {"title": "页面建批次", "yyyy": "2026", "major": "材料检测"},
+            follow=True,
+        )
+        self.assertContains(resp, "已创建继续教育批次")
+        batch = EduBatch.objects.get()
+        resp = self.client.post(
+            reverse("enrollment:edu-batch-state", args=[batch.id]),
+            {"state": "enrolling"},
+            follow=True,
+        )
+        self.assertContains(resp, "批次状态已改为「报名中」")
+        resp = self.client.post(
+            reverse("enrollment:edu-enroll", args=[batch.id]),
+            {"certificate_id": [cert.id], "major": "材料检测"},
+            follow=True,
+        )
+        self.assertContains(resp, "报名完成：新增 1 人")
+        enrollment = EduEnrollment.objects.get()
+        resp = self.client.post(
+            reverse("enrollment:edu-result", args=[batch.id]),
+            {"enrollment_id": enrollment.id, "result": "done", "credit": "16", "trained_at": "2026-10-03"},
+            follow=True,
+        )
+        self.assertContains(resp, "培训结果已登记为「完成」")
+        resp = self.client.post(reverse("enrollment:edu-run", args=[batch.id]), {}, follow=True)
+        self.assertContains(resp, "批量换证完成：成功 1 人")
+        task = EduTask.objects.get()
+        self.assertContains(resp, "批量换证任务")
+
+        # 对外单条接口行为不变：仍按身份证重出 PDF 并返回地址
+        self.client.logout()
+        payload = self.client.get(
+            "/api/v1/association/gen_single_certificate", {"id_no": ID_MALE_1980}
+        ).json()
+        self.assertEqual(payload["code"], 200, payload)
+        self.assertIn(f"/enroll/cert-pdf/{ID_MALE_1980}/", payload["data"])
+
+        # 机构账号看不到继续教育台账
+        self.client.force_login(self.org_user)
+        for name in ("edu-batches", "edu-task"):
+            args = [task.id] if name == "edu-task" else []
+            self.assertEqual(
+                self.client.get(reverse(f"enrollment:{name}", args=args)).status_code, 403, name
+            )

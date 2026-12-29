@@ -68,6 +68,16 @@ urlpatterns = [
     path("op-publicity/<str:pk>/confirm/", views.op_publicity_confirm, name="op-publicity-confirm"),
     path("op-recalls/", views.op_recalls, name="op-recalls"),
     path("op-recalls/<str:pk>/revoke/", views.op_recall_execute, name="op-recall-execute"),
+    # 继续教育批次与一键批量换证（M8）：字面量路由同样要在 <str:pk>/ 之前
+    path("edu/", views.edu_batches, name="edu-batches"),
+    path("edu/create/", views.edu_batch_create, name="edu-batch-create"),
+    path("edu/tasks/<str:pk>/", views.edu_task, name="edu-task"),
+    path("edu/tasks/<str:pk>/retry/", views.edu_task_retry, name="edu-task-retry"),
+    path("edu/<str:pk>/", views.edu_batch_detail, name="edu-batch-detail"),
+    path("edu/<str:pk>/state/", views.edu_batch_state, name="edu-batch-state"),
+    path("edu/<str:pk>/enroll/", views.edu_enroll, name="edu-enroll"),
+    path("edu/<str:pk>/result/", views.edu_result, name="edu-result"),
+    path("edu/<str:pk>/run/", views.edu_run, name="edu-run"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

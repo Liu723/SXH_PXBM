@@ -14,7 +14,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -37,6 +37,9 @@ from .models import (
     Certificate,
     CertificateChange,
     CertificateSubject,
+    EduBatch,
+    EduEnrollment,
+    EduTask,
     ExamPlan,
     KsglKscjPxz,
     Material,
@@ -1571,6 +1574,187 @@ def op_recall_execute(request, pk: str):
     else:
         messages.success(request, f"已按清单撤证：{item.xm} {item.kmm}{item.category}")
     return redirect("enrollment:op-recalls")
+
+
+# ---------------------------------------------------------------------------
+# 继续教育批次与一键批量换证（M8）
+# ---------------------------------------------------------------------------
+@login_required
+def edu_batches(request):
+    """继续教育批次台账（协会）。"""
+    _association_only(request)
+    return render(
+        request,
+        "enrollment/edu_batches.html",
+        {
+            "rows": EduBatch.objects.annotate(enroll_count=Count("enrollments")).order_by(
+                "-created_at"
+            )[:100],
+            "total": EduBatch.objects.count(),
+            "association": True,
+        },
+    )
+
+
+@login_required
+@require_POST
+def edu_batch_create(request):
+    _association_only(request)
+    try:
+        batch = services.create_edu_batch(
+            actor=request.user,
+            title=request.POST.get("title", ""),
+            yyyy=request.POST.get("yyyy", ""),
+            major=request.POST.get("major", ""),
+            note=request.POST.get("note", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+        return redirect("enrollment:edu-batches")
+    messages.success(request, f"已创建继续教育批次 {batch.batch_no}")
+    return redirect("enrollment:edu-batch-detail", pk=batch.id)
+
+
+@login_required
+def edu_batch_detail(request, pk: str):
+    _association_only(request)
+    batch = get_object_or_404(EduBatch, pk=pk)
+    keyword = (request.GET.get("q") or "").strip()
+    enrollments = batch.enrollments.select_related("certificate").order_by("xm")
+    latest_task = batch.tasks.order_by("-started_at").first()
+    return render(
+        request,
+        "enrollment/edu_batch_detail.html",
+        {
+            "batch": batch,
+            "keyword": keyword,
+            "candidates": services.edu_candidates(batch, keyword),
+            "enrollments": enrollments,
+            "results": EduEnrollment.RESULT_CHOICES,
+            "tasks": batch.tasks.order_by("-started_at")[:10],
+            "latest_task": latest_task,
+            "done_count": enrollments.filter(result=EduEnrollment.RESULT_DONE).count(),
+            "renewed_count": enrollments.filter(renewed_at__isnull=False).count(),
+            "can_run": batch.state != EduBatch.STATE_DRAFT
+            and enrollments.filter(
+                result=EduEnrollment.RESULT_DONE, renewed_at__isnull=True
+            ).exists(),
+            "association": True,
+        },
+    )
+
+
+@login_required
+@require_POST
+def edu_batch_state(request, pk: str):
+    _association_only(request)
+    batch = get_object_or_404(EduBatch, pk=pk)
+    try:
+        services.set_edu_batch_state(
+            batch, request.POST.get("state", ""), actor=request.user, ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, f"批次状态已改为「{batch.get_state_display()}」")
+    return redirect("enrollment:edu-batch-detail", pk=batch.id)
+
+
+@login_required
+@require_POST
+def edu_enroll(request, pk: str):
+    _association_only(request)
+    batch = get_object_or_404(EduBatch, pk=pk)
+    try:
+        result = services.enroll_edu(
+            batch,
+            request.POST.getlist("certificate_id"),
+            actor=request.user,
+            major=request.POST.get("major", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(
+            request, f"报名完成：新增 {len(result['created'])} 人、跳过 {result['skipped']} 人"
+        )
+    return redirect("enrollment:edu-batch-detail", pk=batch.id)
+
+
+@login_required
+@require_POST
+def edu_result(request, pk: str):
+    _association_only(request)
+    batch = get_object_or_404(EduBatch, pk=pk)
+    enrollment = get_object_or_404(EduEnrollment, pk=request.POST.get("enrollment_id") or "")
+    try:
+        services.record_edu_result(
+            enrollment,
+            actor=request.user,
+            result=request.POST.get("result", ""),
+            credit=request.POST.get("credit", ""),
+            trained_at=request.POST.get("trained_at") or None,
+            note=request.POST.get("note", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(
+            request, f"{enrollment.xm} 培训结果已登记为「{enrollment.get_result_display()}」"
+        )
+    return redirect("enrollment:edu-batch-detail", pk=batch.id)
+
+
+@login_required
+@require_POST
+def edu_run(request, pk: str):
+    _association_only(request)
+    batch = get_object_or_404(EduBatch, pk=pk)
+    try:
+        task = services.run_edu_renewal(batch, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+        return redirect("enrollment:edu-batch-detail", pk=batch.id)
+    messages.success(
+        request,
+        f"批量换证完成：成功 {task.success} 人、失败 {task.failed} 人（明细见任务页）",
+    )
+    return redirect("enrollment:edu-task", pk=task.id)
+
+
+@login_required
+def edu_task(request, pk: str):
+    _association_only(request)
+    task = get_object_or_404(EduTask.objects.select_related("batch"), pk=pk)
+    return render(
+        request,
+        "enrollment/edu_task.html",
+        {
+            "task": task,
+            "items": task.items.order_by("state", "xm"),
+            "can_retry": task.state in (EduTask.STATE_PARTIAL, EduTask.STATE_FAILED),
+            "association": True,
+        },
+    )
+
+
+@login_required
+@require_POST
+def edu_task_retry(request, pk: str):
+    _association_only(request)
+    task = get_object_or_404(EduTask, pk=pk)
+    try:
+        services.retry_edu_task(task, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(
+            request, f"重试完成：成功 {task.success} 人、失败 {task.failed} 人"
+        )
+    return redirect("enrollment:edu-task", pk=task.id)
 
 
 def cert_pdf_file(request, sfzhm: str):

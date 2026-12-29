@@ -1,0 +1,56 @@
+{% extends "enrollment/base.html" %}
+{% block title %}换证任务 {{ task.id|slice:":8" }}{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">批量换证任务 {{ task.id|slice:":8" }}</h2>
+      <div class="muted">
+        <a href="{% url 'enrollment:edu-batch-detail' task.batch.id %}">{{ task.batch.batch_no }}</a>
+        ｜目标 {{ task.total }} 人｜成功 {{ task.success }} 人｜失败 {{ task.failed }} 人
+      </div>
+    </div>
+    <div class="row-actions">
+      <span class="badge badge-{{ task.state }}">{{ task.get_state_display }}</span>
+      {% if can_retry %}
+      <form method="post" action="{% url 'enrollment:edu-task-retry' task.id %}">
+        {% csrf_token %}
+        <button class="btn btn-primary" type="submit">重试失败明细</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  <div class="muted" style="margin-top:8px">
+    开始：{{ task.started_at|date:"Y-m-d H:i:s" }}
+    {% if task.finished_at %}｜结束：{{ task.finished_at|date:"Y-m-d H:i:s" }}{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>明细</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>姓名</th><th>身份证号</th><th>专业</th><th>学分</th>
+        <th>状态</th><th>尝试次数</th><th>失败原因</th><th>换证时间</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>{{ item.xm }}</td>
+        <td>{{ item.sfzhm }}</td>
+        <td>{{ item.major|default:"—" }}</td>
+        <td>{{ item.credit|default:"—" }}</td>
+        <td><span class="badge badge-{{ item.state }}">{{ item.get_state_display }}</span></td>
+        <td>{{ item.attempts }}</td>
+        <td>{{ item.error|default:"—" }}</td>
+        <td>{{ item.renewed_at|date:"Y-m-d H:i:s"|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="8" class="muted">任务没有明细。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
