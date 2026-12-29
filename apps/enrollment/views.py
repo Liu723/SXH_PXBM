@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import services
+from . import cert_pdf, cert_storage, services
 from .forms import (
     ApplicationForm,
     ClassForm,
@@ -983,6 +983,7 @@ def cert_detail(request, hgz_no: str):
             "pending": cert.subjects.filter(
                 state=CertificateSubject.STATE_PRE_ISSUED
             ).count(),
+            "can_revoke": services.is_province_association(request.user),
         },
     )
 
@@ -1084,26 +1085,61 @@ def cert_verify(request, hgz_no: str):
 def gen_single_certificate(request):
     """对外接口（契约照老系统）：GET /api/v1/association/gen_single_certificate?id_no=...
 
-    成功 `{"code":200,"message":"success","data":<证书查验页地址>}`，
-    失败 `{"code":400,"message":<原因>,"data":null}`，HTTP 状态恒为 200（老口径）。
+    成功 `{"code":200,"message":null,"data":<600 秒预签名 PDF 地址 | "撤证成功" | null>}`，
+    失败 `{"code":400,"message":<五句硬契约之一>,"data":null}`，HTTP 状态恒为 200。
     """
     try:
         result = services.gen_single_certificate(
             request.GET.get("id_no", ""), ip=_ip(request)
         )
-    except ValidationError as exc:
-        return JsonResponse(
-            {"code": 400, "message": "；".join(exc.messages), "data": None}, status=200
+    except (ValidationError, cert_pdf.CertificateError) as exc:
+        message = (
+            "；".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
         )
-    cert = result["certificate"]
-    url = request.build_absolute_uri(
-        reverse("enrollment:cert-verify", args=[cert.hgz_no])
-    )
-    return JsonResponse(
-        {
-            "code": 200,
-            "message": f"success；本次发放 {result['issued']} 条科目",
-            "data": url,
-        },
-        status=200,
+        return JsonResponse({"code": 400, "message": message, "data": None}, status=200)
+
+    data = result["data"]
+    if isinstance(data, str) and data.startswith("/"):
+        # 本地演练后端返回站内相对地址，补成绝对地址
+        data = request.build_absolute_uri(data)
+    return JsonResponse({"code": 200, "message": None, "data": data}, status=200)
+
+
+@login_required
+@require_POST
+def cert_revoke(request, hgz_no: str):
+    """按专业类别撤证：限省协会角色，同步删 PDF、写变更记录与审计。"""
+    if not services.is_province_association(request.user):
+        raise PermissionDenied("只有省协会角色可以撤证")
+    cert = get_object_or_404(Certificate, hgz_no=hgz_no)
+    categories = request.POST.getlist("category") or [request.POST.get("category", "")]
+    try:
+        subjects = services.revoke_subjects(
+            cert,
+            categories=categories,
+            actor=request.user,
+            reason=request.POST.get("reason", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        names = "、".join(f"{subject.kmm}{subject.category}" for subject in subjects)
+        messages.success(request, f"已撤证并删除证书 PDF：{names}")
+    return redirect("enrollment:cert-detail", hgz_no=cert.hgz_no)
+
+
+def cert_pdf_file(request, sfzhm: str):
+    """本地演练后端的证书 PDF 下载口（OSS 后端下不会用到）。"""
+    storage = cert_storage.get_storage()
+    if not isinstance(storage, cert_storage.LocalCertificateStorage):
+        raise Http404("证书 PDF 由对象存储直出")
+    key = cert_storage.pdf_key(sfzhm)
+    if not storage.exists(key):
+        raise Http404("证书 PDF 不存在")
+    return FileResponse(
+        open(storage._path(key), "rb"),  # noqa: SLF001 - 同一模块的路径约定
+        as_attachment=False,
+        filename="certificate.pdf",
+        content_type="application/pdf",
     )

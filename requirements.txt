@@ -16,6 +16,14 @@ python-dotenv==1.2.5
 # 老证书查询的 Excel 导出（xlsx 写入）
 openpyxl==3.1.5
 
+# 证书 PDF（M5 对外契约）：docx 模板渲染 → soffice 转 PDF → OSS 预签名
+# 版本与老系统 requirements 对齐，保证模板变量与渲染结果一致
+docxtpl==0.16.7
+python-docx==1.1.0
+qrcode==7.4.2
+Pillow==10.1.0
+oss2==2.18.3
+
 # 老系统 SOAP 兼容层（M3）：spyne 复刻 SgzData 契约
 spyne==2.14.0
 lxml==5.4.0

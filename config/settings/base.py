@@ -208,3 +208,29 @@ COMPAT_YIDA_FORM_PERSON = os.environ.get(
 CERT_HGZ_PREFIX = os.environ.get("CERT_HGZ_PREFIX", "浙质检")
 CERT_HGZ_WIDTH = env_int("CERT_HGZ_WIDTH", 6)
 CERT_HGZ_INITIAL = env_int("CERT_HGZ_INITIAL", 31423)
+
+# ---- 证书 PDF 与对象存储（M5 对外契约）----
+# 模板取自 121.43 生产目录 association_service/resource/certificate_model.docx（只读复制，
+# sha256=0ba602bf6b1cec3847fb4ceeeef54c3ffc709d3ac5dc11e4cc4bd36c4e799406），样式不许改。
+CERT_PDF_TEMPLATE = BASE_DIR / "apps/enrollment/resources/certificate_model.docx"
+# auto：有 OSS 环境变量凭据就走 OSS，否则落本地演练后端；oss/local 可强制
+CERT_PDF_STORAGE = os.environ.get("CERT_PDF_STORAGE", "auto")
+CERT_OSS_ENDPOINT = os.environ.get("CERT_OSS_ENDPOINT", "https://doc.zjxmyq.cn")
+CERT_OSS_BUCKET = os.environ.get("CERT_OSS_BUCKET", "xiaming-report")
+CERT_OSS_IS_CNAME = os.environ.get("CERT_OSS_IS_CNAME", "1").lower() not in {"0", "false", "no"}
+# 预签名有效期：现网就是 600 秒
+CERT_PDF_URL_EXPIRES = env_int("CERT_PDF_URL_EXPIRES", 600)
+CERT_SOFFICE_BIN = os.environ.get("CERT_SOFFICE_BIN", "")
+CERT_SOFFICE_TIMEOUT = env_int("CERT_SOFFICE_TIMEOUT", 120)
+# 转换器可用点号路径替换；本地无 LibreOffice 时改成
+# apps.enrollment.cert_pdf.placeholder_convert 产出演练占位 PDF
+CERT_PDF_CONVERTER = os.environ.get(
+    "CERT_PDF_CONVERTER", "apps.enrollment.cert_pdf.soffice_convert"
+)
+# 纸质证书二维码指向的查验地址（与现网一致）
+CERT_QR_URL = os.environ.get(
+    "CERT_QR_URL",
+    "https://qr.zjgcjs.org.cn/api/v1/association/get_certificate_info?certificate_id={}",
+)
+# 撤证动作限「省协会」角色（超级管理员除外）
+CERT_PROVINCE_GROUP = os.environ.get("CERT_PROVINCE_GROUP", "省协会")

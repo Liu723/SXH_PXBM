@@ -55,6 +55,28 @@
     <span class="muted">（按人次批量发放请回台账用「一键发证」）</span>
   </form>
   {% endif %}
+
+  {% if can_revoke %}
+  <form class="inline-form" method="post" action="{% url 'enrollment:cert-revoke' cert.hgz_no %}" style="margin-top:16px">
+    {% csrf_token %}
+    <div class="field" style="min-width:140px">
+      <label>撤证类别（可多选）</label>
+      <div class="row-actions">
+        <label><input type="checkbox" name="category" value="A"> A 类</label>
+        <label><input type="checkbox" name="category" value="B"> B 类</label>
+      </div>
+    </div>
+    <div class="field" style="min-width:220px">
+      <label>撤证原因（写进变更记录与审计）</label>
+      <input name="reason" maxlength="120" placeholder="例：实操抽查不合格">
+    </div>
+    <button class="btn btn-danger" type="submit">撤证并删除 PDF</button>
+  </form>
+  <div class="muted">
+    撤证只影响勾选的类别；对象存储上的证书 PDF 立即删除，变更记录类型按宜搭既有选项记「收回」。
+    下次调用对外接口时会按剩余科目重新生成 PDF。
+  </div>
+  {% endif %}
 </div>
 
 <div class="card">

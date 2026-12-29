@@ -45,6 +45,7 @@ from .models import (
     UnitAccount,
     new_id,
 )
+from . import cert_pdf, cert_storage
 
 ASSOCIATION_GROUP = "协会审核"
 
@@ -66,10 +67,20 @@ AGE_LIMIT = {"男": 65, "女": 60}
 # 账号与权限
 # ---------------------------------------------------------------------------
 def is_association(user) -> bool:
-    """协会侧账号：后台管理员，或在「协会审核」组里。"""
+    """协会侧账号：后台管理员、「协会审核」组或「省协会」组。"""
     if not getattr(user, "is_authenticated", False):
         return False
-    return bool(user.is_staff or user.groups.filter(name=ASSOCIATION_GROUP).exists())
+    names = {ASSOCIATION_GROUP, settings.CERT_PROVINCE_GROUP}
+    return bool(user.is_staff or user.groups.filter(name__in=names).exists())
+
+
+def is_province_association(user) -> bool:
+    """省协会角色：撤证、收回类动作只对省协会开放（超级管理员除外）。"""
+    if not getattr(user, "is_authenticated", False):
+        return False
+    if user.is_superuser:
+        return True
+    return user.groups.filter(name=settings.CERT_PROVINCE_GROUP).exists()
 
 
 def unit_for(user) -> UnitAccount | None:
@@ -1574,18 +1585,142 @@ def renew_by_education(
 
 @transaction.atomic
 def gen_single_certificate(id_no: str, *, actor=None, ip: str = "") -> dict:
-    """对外接口口径（老 `views.py:650`）：按身份证把待发证科目全部发放。
+    """对外接口：按身份证重出证书 PDF 并返回 600 秒预签名 URL（老 `views.py:650`）。
 
-    幂等：已经发完的返回 `issued=0`，不报错；参数不合法由调用方转 400。
+    现网行为逐条对齐：
+    - 合格证信息表查不到人 → `success(null)`，不报错；
+    - 该人已无任何有效科目 → 删掉 OSS 上的 PDF，返回 `撤证成功`；
+    - 其余失败文案见 `cert_pdf` 五句硬契约，由视图转成 400。
+
+    幂等：已发完的科目不再重复发证（`issued=0`）。
     """
     value = (id_no or "").strip().upper()
     if not value:
         raise ValidationError("缺少参数 id_no（身份证号）")
-    cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
+
+    cert = Certificate.objects.filter(sfzhm=value).first()
     if cert is None:
-        raise ValidationError("未找到该身份证对应的证书，需先完成公示与预发证")
+        # 现网：合格证信息表查不到 → ApiResponse.success(None)
+        _audit(
+            application=None,
+            actor=actor,
+            action=AuditLog.ACTION_CERT_PDF,
+            object_type=AuditLog.OBJECT_CERTIFICATE,
+            object_id="",
+            basis=value,
+            detail={"结果": "未找到证书，返回空"},
+            ip=ip,
+        )
+        return {"data": None, "certificate": None, "issued": 0}
+
     try:
         issued = issue_certificates(actor=actor, certificate=cert, ip=ip)
     except ValidationError:
         issued = 0
-    return {"certificate": cert, "hgz_no": cert.hgz_no, "issued": issued}
+
+    storage = cert_storage.get_storage()
+    key = cert_storage.pdf_key(value)
+    subjects = cert_pdf.active_subjects(cert)
+    if not subjects:
+        # 现网：清单为空 → 删 PDF 并返回「撤证成功」
+        storage.delete(key)
+        _audit(
+            application=None,
+            actor=actor,
+            action=AuditLog.ACTION_CERT_PDF,
+            object_type=AuditLog.OBJECT_CERTIFICATE,
+            object_id=cert.id,
+            basis=cert.hgz_no,
+            detail={"结果": "撤证成功（无有效科目，已删除 PDF）"},
+            ip=ip,
+        )
+        return {"data": "撤证成功", "certificate": cert, "issued": issued}
+
+    pdf = cert_pdf.render_certificate_pdf(cert)
+    storage.put(key, pdf)
+    url = storage.presign(key, expires=settings.CERT_PDF_URL_EXPIRES)
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_PDF,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id=cert.id,
+        basis=cert.hgz_no,
+        detail={"科目数": len(subjects), "对象键": key, "本次发证": issued},
+        ip=ip,
+    )
+    return {
+        "data": url,
+        "certificate": cert,
+        "hgz_no": cert.hgz_no,
+        "issued": issued,
+        "key": key,
+    }
+
+
+@transaction.atomic
+def revoke_subjects(
+    cert: Certificate, *, categories, actor, reason: str = "", ip: str = ""
+) -> list[CertificateSubject]:
+    """按专业类别撤证（A / B 各自独立），并删掉 OSS 上该人的证书 PDF。
+
+    - 只撤指定类别，另一类别不受影响；
+    - 所有类别都撤完时证书主表置「已撤证」；
+    - 写一条变更记录，类型沿用宜搭既有选项「收回」，供扫码页展示；
+    - 审计留痕（动作 `cert_revoke`）。
+    """
+    wanted = {str(item).strip().upper() for item in categories if str(item).strip()}
+    wanted &= {"A", "B"}
+    if not wanted:
+        raise ValidationError("请选择要撤证的专业类别（A 类 / B 类）")
+
+    subjects = list(
+        cert.subjects.filter(category__in=wanted).exclude(
+            state=CertificateSubject.STATE_REVOKED
+        )
+    )
+    if not subjects:
+        raise ValidationError("所选专业类别没有可撤的科目")
+
+    before = sorted({subject.state for subject in subjects})
+    for subject in subjects:
+        subject.state = CertificateSubject.STATE_REVOKED
+        subject.save(update_fields=["state", "updated_at"])
+
+    if not cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED).exists():
+        cert.state = Certificate.STATE_REVOKED
+        cert.save(update_fields=["state", "updated_at"])
+
+    # 一人一份 PDF，直接按身份证路径删；下次对外接口调用会按剩余科目重出
+    storage = cert_storage.get_storage()
+    storage.delete(cert_storage.pdf_key(cert.sfzhm))
+
+    kmm_text = "、".join(f"{subject.kmm}{subject.category}" for subject in subjects)
+    _record_cert_change(
+        cert,
+        actor=actor,
+        change_type=CertificateChange.TYPE_RECALL,
+        subjects=kmm_text,
+        content=f"收回证书：{kmm_text}" + (f"（{reason}）" if reason else ""),
+        ip=ip,
+    )
+
+    previous = "issued" if cert.state == Certificate.STATE_VALID else cert.state
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_REVOKE,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id=cert.id,
+        from_state=before[0] if len(before) == 1 else "mixed",
+        to_state=CertificateSubject.STATE_REVOKED,
+        basis=(reason or kmm_text)[:200],
+        detail={
+            "姓名": cert.xm,
+            "合格证编号": cert.hgz_no,
+            "撤证科目": kmm_text,
+            "类别": sorted(wanted),
+        },
+        ip=ip,
+    )
+    return subjects

@@ -374,27 +374,63 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 | 入口 | 说明 |
 |---|---|
 | `GET /enroll/certs/` | 协会端证书台账：搜索、按已公示名单预发证、一键发证、按身份证换证 |
-| `GET /enroll/certs/<hgz_no>/` | 证书详情：基本信息、专业类别记录、变更记录、操作审计、按人发放 |
+| `GET /enroll/certs/<hgz_no>/` | 证书详情：基本信息、专业类别记录、变更记录、操作审计、按人发放、按类别撤证 |
 | `GET /enroll/verify/<hgz_no>/` | **公开**的证书查验页（扫码页同款：证书编号、专业类别记录、变更记录汇总） |
-| `GET /api/v1/association/gen_single_certificate?id_no=<身份证号>` | **老路径原样保留**：`csrf_exempt` + 仅 GET，成功 `{"code":200,"message":…,"data":<查验页地址>}`，失败 `{"code":400,"message":<原因>,"data":null}`，HTTP 状态恒 200（老 `ApiResponse` 口径）；幂等，已发完返回 200 |
+| `GET /enroll/cert-pdf/<身份证>/` | 仅本地演练后端：证书 PDF 直出（OSS 配置下改由对象存储给预签名地址） |
+| `GET /api/v1/association/gen_single_certificate?id_no=<身份证号>` | **老路径原样保留**：`csrf_exempt` + 仅 GET，HTTP 状态恒 200 |
 
-### 测试与自验
+### 证书 PDF（对外契约复刻）
 
-```powershell
-$env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe manage.py test   # 48 项全绿
-$env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe manage.py migrate enrollment
-.\.venv\Scripts\python.exe _legacy_tmp\e2e_enrollment.py   # 演练库跑通「公示确认 → 预发证 → 发证 → 增科 → 换证 → 对外接口」
+现网链路：**docx 模板渲染（docxtpl）→ soffice 转 PDF → 上传 OSS 固定路径 → 600 秒预签名 URL**，本段按同一口径实现（[cert_pdf.py](apps/enrollment/cert_pdf.py)、[cert_storage.py](apps/enrollment/cert_storage.py)）：
+
+- 模板 `apps/enrollment/resources/certificate_model.docx` 从 121.43 生产目录 `association_service/resource/` **只读复制**（sha256 `0ba602bf…e799406`），变量 `certificate_code / company / name / sex / id_no / photo / qrcode / issuance_date / certificate_items(_t/_l/_r)` 与现网一致，**样式未改**；
+- 专业类别文本与排布复刻老 `Utils.process_certificate_array`：≤5 条走顶部一行，>5 条分左右两列，「主体结构及装饰装修」两段固定置顶；
+- 照片取本系统 `pxbm_photo`、编号取 `enroll_certificate.hgz_no`、二维码文本沿用 `https://qr.zjgcjs.org.cn/...get_certificate_info?certificate_id=<合格证编号>`；
+- 对象键固定 `zjgcjs_org/practitioner/<身份证>/certificate.pdf`，预签名有效期 `CERT_PDF_URL_EXPIRES=600`；
+- OSS 凭据只从环境变量 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` 读取（oss2 官方 `EnvironmentVariableCredentialsProvider`），**不进仓库、不打印、不写日志**；未配置凭据时自动降级到 `LocalCertificateStorage`（落 `MEDIA_ROOT/cert_pdfs`，URL 走站内只读下载口，无签名、不过期）；
+- 转换器可替换：`CERT_PDF_CONVERTER` 默认 `cert_pdf.soffice_convert`；本机没有 LibreOffice 时指向 `cert_pdf.placeholder_convert`，只产出明确标注的占位 PDF。
+
+`gen_single_certificate` 返回口径（`code` 200/400，HTTP 恒 200，`message` 成功时为 `null`）：
+
+| 场景 | data | message |
+|---|---|---|
+| 正常出证 | 600 秒预签名 PDF 地址 | `null` |
+| 该人已无任何有效科目 | `撤证成功`（并删除对象存储上的 PDF） | `null` |
+| 查无此人（合格证信息表为空） | `null`（现网 `success(None)`） | `null` |
+| 五句失败文案 | `null` | 未找到人员信息 / 查询出错 / 未找到人员照片 / 未找到合格证编号 / 渲染合格证数据时出错 |
+
+### 撤证（按专业类别）
+
+- 只撤**勾选的类别**（A / B 各自独立），另一类别不受影响；全部类别撤完时证书主表置「已撤证」；
+- 同步删除该人对象存储上的证书 PDF（一人一份，路径按身份证）；下次调用对外接口时按剩余科目重新生成；
+- 变更记录类型沿用宜搭「证书变更记录」既有选项 **`收回`**（不从 18 种之外新增自定义值），内容形如「收回证书：材料检测A（实操抽查不合格）」；
+- 权限：**仅省协会角色**（`CERT_PROVINCE_GROUP`，默认组名「省协会」；超级管理员例外），普通协会审核账号返回 403；
+- 留审计：动作 `cert_revoke`，记录撤证前状态、科目、类别与原因；出证动作记 `cert_pdf`。
+
+### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）
+
+```text
+[协会] 预发证 200 合格证编号=浙质检031429 科目=建筑工程材料见证取样检测A 状态=pre_issued
+[协会] 一键发证 200 科目状态=issued 报名单 cert_state=issued cert_no=浙质检031429
+[协会] 增科预发证 200 证书数=1 编号=浙质检031429（沿用） 科目数=2
+[协会] 继续教育换证 200 编号=浙质检031429（沿用） 版本=1 换证次数=1
+[接口] 生成证书 PDF code=200 data=http://127.0.0.1/enroll/cert-pdf/330101198203151234/ 文件=有 大小=672
+[省协会] 撤 A 类 200 科目状态=revoked 证书=revoked PDF=无
+[接口] 撤 A 后重出 PDF code=200 data=撤证成功 文件=无
 ```
 
-演练库实测（2026-12-29）：首证取号 `浙质检031424`；同一人另一科目增科后编号不变、科目 2 条、台账不增；换证后编号与版本不变、`renew_count=1`；对外接口返回 200 + 查验页地址，缺参数返回 400。
+**本地没做实的两段（明确标注）**：
+
+1. **LibreOffice 转换**——本机未安装 soffice，演练走 `placeholder_convert` 产出的占位 PDF（672 字节），docx 渲染本身是真的；生产必须用 `soffice_convert`；
+2. **OSS 上传与预签名**——本机没有 OSS 凭据，演练走 `LocalCertificateStorage`，返回站内相对地址（补成绝对地址），**没有真正调用 OSS `put_object` / `sign_url`**；配好 `OSS_ACCESS_KEY_ID/SECRET` 后自动切到 `OssCertificateStorage`，代码路径与老系统一致。
 
 ### 本节缺口
 
-- 证书 PDF / 打印模板未做，`gen_single_certificate` 的 `data` 目前指向查验页而非 PDF 下载
-- 撤证（`revoked`）只有字段与状态，没有撤证页面与撤销依据流程
 - 实操考核结论（`practical_result`）留空，等实操考核模块写入
 - 宜搭「证书变更记录」表单只做字段对照，**不写宜搭**，人工编辑导入
 - 老证迁移（`PXZ_INFO` → `enroll_certificate`）属数据迁移段，本段未灌数据
+- 本地演练不覆盖 LibreOffice 转换与 OSS 上传/预签名两段（见上），生产部署需装 soffice 并配 OSS 环境变量
+- 撤证只做「按类别收回 + 删 PDF」，未做「撤销依据材料上传」与批量撤证
 
 ## 迁移红线（重要）
 

@@ -6,16 +6,20 @@
 
 from __future__ import annotations
 
+import base64
 import shutil
 import tempfile
 from datetime import date
-from urllib.parse import unquote
+from pathlib import Path
+from unittest import mock
 
-from django.contrib.auth.models import User
+from django.conf import settings
+from django.contrib.auth.models import Group, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from . import services
 from .models import (
@@ -42,6 +46,10 @@ from .models import (
 )
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
+# 1×1 透明 PNG：证书渲染要过 python-docx 的图片头校验，假 JPEG 头会被拒
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+)
 # 18 位身份证：1980-01-01 出生，男
 ID_MALE_1980 = "330101198001011230"
 ID_FEMALE_1980 = "330101198001011242"
@@ -904,9 +912,23 @@ class CertificateTests(TestCase):
             user=cls.org_user, dwid="dw-c1", dwm="证书检测有限公司", area_code="01", area_name="杭州"
         )
         cls.assoc = User.objects.create_user("assoc-c", password="pw-assoc", is_staff=True)
+        cls.province = User.objects.create_user("prov-c", password="pw-prov")
+        group, _ = Group.objects.get_or_create(name="省协会")
+        cls.province.groups.add(group)
 
     def setUp(self):
         self.client.force_login(self.assoc)
+        self.media = tempfile.mkdtemp()
+        self.media_override = override_settings(
+            MEDIA_ROOT=self.media,
+            CERT_PDF_STORAGE="local",
+            CERT_PDF_CONVERTER="apps.enrollment.cert_pdf.placeholder_convert",
+        )
+        self.media_override.enable()
+
+    def tearDown(self):
+        self.media_override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
 
     # -- helpers ---------------------------------------------------------
     def _application(self, *, name, sfzhm, km_code="01", kmm="材料检测"):
@@ -1125,6 +1147,7 @@ class CertificateTests(TestCase):
         publicity = self._publicity([("王一", ID_MALE_1980)])
         self._pre_issue(publicity)
         cert = Certificate.objects.get()
+        self._add_photo(ID_MALE_1980, "王一")
 
         # 接口不需要登录
         self.client.logout()
@@ -1133,8 +1156,12 @@ class CertificateTests(TestCase):
         )
         payload = resp.json()
         self.assertEqual(payload["code"], 200)
-        # 中文编号在 URL 里按百分号编码，解码后比对
-        self.assertIn(cert.hgz_no, unquote(payload["data"]))
+        self.assertIsNone(payload["message"])  # 老 ApiResponse.success 不带 message
+        self.assertIn(f"/enroll/cert-pdf/{ID_MALE_1980}/", payload["data"])
+        self.assertTrue(payload["data"].startswith("http://testserver/"))
+        pdf = self._pdf_file(ID_MALE_1980)
+        self.assertTrue(pdf.exists())
+        self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
         self.assertEqual(
             CertificateSubject.objects.filter(state=CertificateSubject.STATE_ISSUED).count(), 1
         )
@@ -1145,11 +1172,13 @@ class CertificateTests(TestCase):
         )
         self.assertEqual(resp.json()["code"], 200)
 
-        # 未登记的身份证 → 400
+        # 未登记的身份证 → 现网行为：success(null)，不报错
         resp = self.client.get(
             "/api/v1/association/gen_single_certificate", {"id_no": "330101199901011234"}
         )
-        self.assertEqual(resp.json()["code"], 400)
+        payload = resp.json()
+        self.assertEqual(payload["code"], 200)
+        self.assertIsNone(payload["data"])
 
     def test_verify_page_is_public(self):
         publicity = self._publicity([("王一", ID_MALE_1980)])
@@ -1161,3 +1190,177 @@ class CertificateTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, cert.hgz_no)
         self.assertContains(resp, "变更记录汇总")
+
+    # -- PDF 渲染链路与五句硬契约 ----------------------------------------
+    def _add_photo(self, sfzhm=ID_MALE_1980, xm="王一"):
+        return PxbmPhoto.objects.create(
+            id=new_id(),
+            xm=xm,
+            sfzhm=sfzhm,
+            photo=PNG_1PX,
+            zt=PxbmPhoto.ZT_PASSED,
+            addt=timezone.now(),
+        )
+
+    def _pdf_file(self, sfzhm: str) -> Path:
+        return (
+            Path(settings.MEDIA_ROOT)
+            / "cert_pdfs"
+            / "zjgcjs_org"
+            / "practitioner"
+            / sfzhm
+            / "certificate.pdf"
+        )
+
+    def _simple_cert(self, *, sfzhm=ID_MALE_1980, xm="王一", hgz_no="浙质检099001"):
+        cert = Certificate.objects.create(sfzhm=sfzhm, xm=xm, hgz_no=hgz_no, dwm="证书检测有限公司")
+        CertificateSubject.objects.create(
+            certificate=cert,
+            km_code="01",
+            kmm="材料检测",
+            category="A",
+            state=CertificateSubject.STATE_ISSUED,
+            issued_at=timezone.now(),
+        )
+        return cert
+
+    def _api(self, id_no=ID_MALE_1980):
+        self.client.logout()
+        return self.client.get(
+            "/api/v1/association/gen_single_certificate", {"id_no": id_no}
+        ).json()
+
+    def test_gen_api_pdf_pipeline_writes_and_signs(self):
+        cert = self._simple_cert()
+        self._add_photo()
+        payload = self._api()
+        self.assertEqual(payload["code"], 200, payload)
+        self.assertIn(f"/enroll/cert-pdf/{cert.sfzhm}/", payload["data"])
+        self.assertTrue(self._pdf_file(cert.sfzhm).exists())
+        # 再走本地下载口能取到同一份 PDF（本地后端公开只读，模拟预签名地址）
+        resp = self.client.get(reverse("enrollment:cert-pdf", args=[cert.sfzhm]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "application/pdf")
+
+    def test_gen_api_empty_subjects_deletes_pdf(self):
+        cert = self._simple_cert()
+        self._add_photo()
+        self._api()
+        self.assertTrue(self._pdf_file(cert.sfzhm).exists())
+
+        CertificateSubject.objects.filter(certificate=cert).update(
+            state=CertificateSubject.STATE_REVOKED
+        )
+        payload = self._api()
+        self.assertEqual(payload["code"], 200)
+        self.assertEqual(payload["data"], "撤证成功")
+        self.assertFalse(self._pdf_file(cert.sfzhm).exists())
+
+    def test_gen_api_reports_person_not_found(self):
+        self._simple_cert(xm="")
+        self._add_photo()
+        payload = self._api()
+        self.assertEqual(payload["code"], 400)
+        self.assertEqual(payload["message"], "未找到人员信息")
+
+    def test_gen_api_reports_query_conflict(self):
+        self._application(name="王一", sfzhm=ID_MALE_1980)
+        self._application(name="王二", sfzhm=ID_MALE_1980)
+        self._simple_cert()
+        self._add_photo()
+        payload = self._api()
+        self.assertEqual(payload["code"], 400)
+        self.assertEqual(payload["message"], "查询出错")
+
+    def test_gen_api_reports_photo_not_found(self):
+        self._simple_cert()
+        payload = self._api()
+        self.assertEqual(payload["code"], 400)
+        self.assertEqual(payload["message"], "未找到人员照片")
+
+    def test_gen_api_reports_cert_no_not_found(self):
+        self._simple_cert(hgz_no="")
+        self._add_photo()
+        payload = self._api()
+        self.assertEqual(payload["code"], 400)
+        self.assertEqual(payload["message"], "未找到合格证编号")
+
+    def test_gen_api_reports_render_error(self):
+        self._simple_cert()
+        self._add_photo()
+        with mock.patch("docxtpl.DocxTemplate.render", side_effect=RuntimeError("boom")):
+            payload = self._api()
+        self.assertEqual(payload["code"], 400)
+        self.assertEqual(payload["message"], "渲染合格证数据时出错")
+
+    # -- 撤证（按类别，限省协会）------------------------------------------
+    def _revoke(self, cert, categories, reason="实操抽查不合格"):
+        return self.client.post(
+            reverse("enrollment:cert-revoke", args=[cert.hgz_no]),
+            {"category": categories, "reason": reason},
+            follow=True,
+        )
+
+    def test_revoke_requires_province_role(self):
+        cert = self._simple_cert()
+        # 普通协会审核（staff）不能撤证
+        resp = self._revoke(cert, ["A"])
+        self.assertEqual(resp.status_code, 403)
+        # 机构侧也不能
+        self.client.force_login(self.org_user)
+        self.assertEqual(self._revoke(cert, ["A"]).status_code, 403)
+        cert.subjects.first().refresh_from_db()
+        self.assertEqual(cert.subjects.first().state, CertificateSubject.STATE_ISSUED)
+
+    def test_revoke_single_category_keeps_other_and_deletes_pdf(self):
+        cert = self._simple_cert()
+        CertificateSubject.objects.create(
+            certificate=cert,
+            km_code="02",
+            kmm="主体结构",
+            category="B",
+            state=CertificateSubject.STATE_ISSUED,
+            issued_at=timezone.now(),
+        )
+        self._add_photo()
+        self._api()
+        self.assertTrue(self._pdf_file(cert.sfzhm).exists())
+
+        self.client.force_login(self.province)
+        resp = self._revoke(cert, ["A"])
+        self.assertContains(resp, "已撤证并删除证书 PDF")
+
+        states = dict(cert.subjects.values_list("category", "state"))
+        self.assertEqual(states["A"], CertificateSubject.STATE_REVOKED)
+        self.assertEqual(states["B"], CertificateSubject.STATE_ISSUED)
+        cert.refresh_from_db()
+        self.assertEqual(cert.state, Certificate.STATE_VALID)
+        self.assertFalse(self._pdf_file(cert.sfzhm).exists())
+
+        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_RECALL)
+        self.assertIn("收回证书", change.content)
+        self.assertIn("材料检测A", change.content)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_CERT_REVOKE, object_id=cert.id
+            ).exists()
+        )
+
+        # 再撤 B → 证书整体已撤证
+        self._revoke(cert, ["B"])
+        cert.refresh_from_db()
+        self.assertEqual(cert.state, Certificate.STATE_REVOKED)
+        self.assertFalse(
+            cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED).exists()
+        )
+
+    def test_revoke_requires_category_selection(self):
+        cert = self._simple_cert()
+        self.client.force_login(self.province)
+        self.assertTrue(services.is_province_association(self.province))
+        resp = self.client.post(
+            reverse("enrollment:cert-revoke", args=[cert.hgz_no]), {"reason": "x"}, follow=True
+        )
+        self.assertContains(resp, "请选择要撤证的专业类别")
+        cert.subjects.first().refresh_from_db()
+        self.assertEqual(cert.subjects.first().state, CertificateSubject.STATE_ISSUED)

@@ -501,6 +501,8 @@ class AuditLog(models.Model):
     ACTION_CERT_RENEW = "cert_renew"
     ACTION_CERT_CHANGE = "cert_change"
     ACTION_CERT_NUMBER = "cert_number"
+    ACTION_CERT_PDF = "cert_pdf"
+    ACTION_CERT_REVOKE = "cert_revoke"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -532,6 +534,8 @@ class AuditLog(models.Model):
         (ACTION_CERT_RENEW, "继续教育换证"),
         (ACTION_CERT_CHANGE, "证书变更"),
         (ACTION_CERT_NUMBER, "证书编号取号"),
+        (ACTION_CERT_PDF, "生成证书 PDF"),
+        (ACTION_CERT_REVOKE, "证书撤证"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -1253,6 +1257,7 @@ class CertificateChange(models.Model):
     TYPE_PLACE = "place"
     TYPE_TRANSFER = "transfer"
     TYPE_RENEW = "renew"
+    TYPE_RECALL = "recall"
     TYPE_OTHER = "other"
     TYPE_CHOICES = [
         (TYPE_ADD_SUBJECT, "增加专业类别"),
@@ -1260,6 +1265,8 @@ class CertificateChange(models.Model):
         (TYPE_PLACE, "从业场所变更"),
         (TYPE_TRANSFER, "人员流动"),
         (TYPE_RENEW, "继续教育换证"),
+        # 撤证沿用宜搭「证书变更记录」既有选项「收回」，不新增自定义值
+        (TYPE_RECALL, "收回"),
         (TYPE_OTHER, "其他"),
     ]
 

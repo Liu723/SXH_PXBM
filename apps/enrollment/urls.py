@@ -48,7 +48,10 @@ urlpatterns = [
     path("certs/pre-issue/", views.cert_pre_issue, name="cert-pre-issue"),
     path("certs/issue/", views.cert_issue, name="cert-issue"),
     path("certs/renew/", views.cert_renew, name="cert-renew"),
+    path("certs/<str:hgz_no>/revoke/", views.cert_revoke, name="cert-revoke"),
     path("certs/<str:hgz_no>/", views.cert_detail, name="cert-detail"),
+    # 本地演练后端的证书 PDF 直出（OSS 配置下由对象存储给预签名地址）
+    path("cert-pdf/<str:sfzhm>/", views.cert_pdf_file, name="cert-pdf"),
     # 证书查验页（扫码页，公开）
     path("verify/<str:hgz_no>/", views.cert_verify, name="cert-verify"),
     # 机构侧
