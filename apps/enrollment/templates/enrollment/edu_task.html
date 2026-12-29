@@ -31,7 +31,7 @@
   <table>
     <thead>
       <tr>
-        <th>姓名</th><th>身份证号</th><th>上一版科目</th><th>继续教育专业</th><th>学分</th>
+        <th>姓名</th><th>身份证号</th><th>上一版科目</th><th>目标专业</th><th>继续教育专业</th><th>学分</th>
         <th>状态</th><th>尝试次数</th><th>失败原因</th><th>换证时间</th>
       </tr>
     </thead>
@@ -41,6 +41,7 @@
         <td>{{ item.xm }}</td>
         <td>{{ item.sfzhm }}</td>
         <td>{{ item.enrollment.subject_name|default:"—" }}</td>
+        <td>{{ item.enrollment.target_major|default:"—" }}</td>
         <td>{{ item.major|default:"—" }}</td>
         <td>{{ item.credit|default:"—" }}</td>
         <td><span class="badge badge-{{ item.state }}">{{ item.get_state_display }}</span></td>
@@ -49,7 +50,7 @@
         <td>{{ item.renewed_at|date:"Y-m-d H:i:s"|default:"—" }}</td>
       </tr>
       {% empty %}
-      <tr><td colspan="9" class="muted">任务没有明细。</td></tr>
+      <tr><td colspan="10" class="muted">任务没有明细。</td></tr>
       {% endfor %}
     </tbody>
   </table>

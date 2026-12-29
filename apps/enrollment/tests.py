@@ -2105,7 +2105,9 @@ class EduRenewalTests(TestCase):
             services.enroll_edu(batch, [subject.id], actor=self.assoc)
 
         services.set_edu_batch_state(batch, EduBatch.STATE_ENROLLING, actor=self.assoc)
-        self.assertEqual([row.id for row in services.edu_candidates(batch)], [subject.id])
+        self.assertEqual(
+            [row["subject"].id for row in services.edu_candidates(batch)], [subject.id]
+        )
 
         result = services.enroll_edu(batch, [subject.id], actor=self.assoc)
         self.assertEqual(len(result["created"]), 1)
@@ -2118,7 +2120,9 @@ class EduRenewalTests(TestCase):
         # 换一个批次可以重新报名 / 重新培训（2024 年没做完的人补报）
         batch2 = self._batch(major="材料检测")
         self.assertEqual(batch2.batch_no, "JXJY2026-02")
-        self.assertEqual([row.id for row in services.edu_candidates(batch2)], [subject.id])
+        self.assertEqual(
+            [row["subject"].id for row in services.edu_candidates(batch2)], [subject.id]
+        )
         self.assertEqual(
             len(services.enroll_edu(batch2, [subject.id], actor=self.assoc)["created"]), 1
         )
@@ -2130,7 +2134,8 @@ class EduRenewalTests(TestCase):
         revoked.save(update_fields=["state"])
         batch = self._batch()
         self.assertEqual(
-            [row.id for row in services.edu_candidates(batch)], [self._subject(valid).id]
+            [row["subject"].id for row in services.edu_candidates(batch)],
+            [self._subject(valid).id],
         )
 
     def test_record_result_validates_enum(self):
@@ -2249,7 +2254,7 @@ class EduRenewalTests(TestCase):
         subject = self._subject(cert)
         resp = self.client.post(
             reverse("enrollment:edu-enroll", args=[batch.id]),
-            {"subject_id": [subject.id], "major": "材料检测"},
+            {"pick": [f"{subject.id}|建筑材料及构配件"], "major": "材料检测"},
             follow=True,
         )
         self.assertContains(resp, "报名完成：新增 1 个科目")
@@ -2343,28 +2348,41 @@ class EduSubjectGranularityTests(TestCase):
             id=new_id(), xm=xm, sfzhm=sfzhm, photo=PNG_1PX, zt=PxbmPhoto.ZT_PASSED, addt=timezone.now()
         )
 
-    def _finish(self, batch, subject, result=EduEnrollment.RESULT_DONE, credit="24"):
-        services.enroll_edu(batch, [subject.id], actor=self.assoc)
-        enrollment = EduEnrollment.objects.get(batch=batch, subject=subject)
+    def _finish(self, batch, subject, target=None, result=EduEnrollment.RESULT_DONE, credit="24"):
+        services.enroll_edu(batch, [(subject.id, target or "")], actor=self.assoc)
+        enrollment = (
+            EduEnrollment.objects.get(batch=batch, subject=subject, target_major=target)
+            if target
+            else EduEnrollment.objects.get(batch=batch, subject=subject)
+        )
         services.record_edu_result(
             enrollment, actor=self.assoc, result=result, credit=credit, trained_at="2026-11-01"
         )
         return enrollment
 
+    def _candidate_ids(self, batch, keyword=""):
+        return [row["subject"].id for row in services.edu_candidates(batch, keyword)]
+
+    def _candidate_targets(self, batch, keyword=""):
+        return [(row["subject"].id, row["target"]) for row in services.edu_candidates(batch, keyword)]
+
     def _mapped_subjects(self, name):
         return legacy_major.normalize_major(name)
 
-    # -- 重点 1：已有新证、仍有未转换科目的人必须还在名单 -------------------
+    # -- 重点 1：已有新证、仍有未转换目标的人必须还在名单 -------------------
     def test_person_with_new_cert_and_pending_subject_stays_candidate(self):
         cert = self._person()
         self._current(cert, "钢结构")  # 已经有新证科目
         converted = self._legacy(cert, "室内环境质量检测", "主体结构及装饰装修（室内环境）")
-        converted.converted_at = timezone.now()
-        converted.save(update_fields=["converted_at"])
+        # 这条老科目的目标专业已经换出了当代科目（来源指回老行）
+        current = self._current(cert, "主体结构及装饰装修（室内环境）")
+        current.source_subject = converted
+        current.converted_at = timezone.now()
+        current.save(update_fields=["source_subject", "converted_at"])
         pending = self._legacy(cert, "见证取样检测（房建）", "建筑材料及构配件")
 
         batch = self._batch()
-        self.assertEqual([row.id for row in services.edu_candidates(batch)], [pending.id])
+        self.assertEqual(self._candidate_ids(batch), [pending.id])
 
         # 已有新证不影响：这个人还在名单里，可以继续报未转换的科目
         services.enroll_edu(batch, [pending.id], actor=self.assoc)
@@ -2395,7 +2413,7 @@ class EduSubjectGranularityTests(TestCase):
 
         # 其余科目在下一批（或补报轮）仍在名单里
         batch2 = self._batch()
-        self.assertEqual([row.id for row in services.edu_candidates(batch2)], [second.id])
+        self.assertEqual(self._candidate_ids(batch2), [second.id])
         self._finish(batch2, second)
         services.run_edu_renewal(batch2, actor=self.assoc)
         second.refresh_from_db()
@@ -2430,7 +2448,12 @@ class EduSubjectGranularityTests(TestCase):
         self.assertEqual(result["created"], [])
         self.assertEqual(result["skipped"], 1)
         enrollment = EduEnrollment.objects.create(
-            batch=batch, certificate=cert, subject=current, sfzhm=cert.sfzhm, xm=cert.xm
+            batch=batch,
+            certificate=cert,
+            subject=current,
+            target_major="钢结构",
+            sfzhm=cert.sfzhm,
+            xm=cert.xm,
         )
         with self.assertRaises(ValidationError) as ctx:
             services.convert_edu_subject(enrollment, actor=self.assoc)
@@ -2441,8 +2464,8 @@ class EduSubjectGranularityTests(TestCase):
         cert.refresh_from_db()
         self.assertEqual(cert.renew_count, 0)
 
-    # -- 映射：一对多 / 已取消 / 写法归并 -----------------------------------
-    def test_multi_or_mapping_creates_three_current_subjects(self):
+    # -- 映射：一对多自选 / 已取消 / 写法归并 -------------------------------
+    def test_multi_or_targets_are_self_selected(self):
         self.assertEqual(
             self._mapped_subjects("见证取样检测（通用）"),
             ["建筑材料及构配件", "市政工程材料", "道路工程"],
@@ -2455,14 +2478,103 @@ class EduSubjectGranularityTests(TestCase):
         subject = self._legacy(cert, "见证取样检测（通用）", "建筑材料及构配件")
         self._photo()
         batch = self._batch()
-        self._finish(batch, subject)
-        services.run_edu_renewal(batch, actor=self.assoc)
 
-        current = set(cert.subjects.filter(prev_cert_no="").values_list("kmm", flat=True))
-        self.assertEqual(current, {"建筑材料及构配件", "市政工程材料", "道路工程"})
-        # 同一人同一批次只 +1 次
+        # 一对多：候选按「老科目 × 目标专业」逐项列出，不自作主张展开
+        self.assertEqual(
+            self._candidate_targets(batch),
+            [
+                (subject.id, "建筑材料及构配件"),
+                (subject.id, "市政工程材料"),
+                (subject.id, "道路工程"),
+            ],
+        )
+
+        # 只报 1 个目标也能提交，换证只生成这一个
+        self._finish(batch, subject, target="市政工程材料")
+        services.run_edu_renewal(batch, actor=self.assoc)
+        self.assertEqual(
+            list(cert.subjects.filter(prev_cert_no="").values_list("kmm", flat=True)),
+            ["市政工程材料"],
+        )
+        # 没报的两个目标还在候选里（已报 / 已换的自动消失）
+        self.assertEqual(
+            self._candidate_targets(batch),
+            [(subject.id, "建筑材料及构配件"), (subject.id, "道路工程")],
+        )
         cert.refresh_from_db()
         self.assertEqual(cert.renew_count, 1)
+
+    def test_enroll_three_targets_and_convert_only_completed(self):
+        cert = self._person()
+        subject = self._legacy(cert, "见证取样检测（通用）", "建筑材料及构配件")
+        self._photo()
+        batch = self._batch()
+        targets = ["建筑材料及构配件", "市政工程材料", "道路工程"]
+        result = services.enroll_edu(
+            batch, [(subject.id, target) for target in targets], actor=self.assoc
+        )
+        self.assertEqual(len(result["created"]), 3)
+
+        # 只完成两个 → 只换两个，第三个目标不换
+        for target in targets:
+            enrollment = EduEnrollment.objects.get(batch=batch, subject=subject, target_major=target)
+            services.record_edu_result(
+                enrollment,
+                actor=self.assoc,
+                result=EduEnrollment.RESULT_DONE if target != "道路工程" else EduEnrollment.RESULT_UNDONE,
+                credit="24",
+                trained_at="2026-11-02",
+            )
+        task = services.run_edu_renewal(batch, actor=self.assoc)
+        self.assertEqual((task.total, task.success), (2, 2))
+        self.assertEqual(
+            set(cert.subjects.filter(prev_cert_no="").values_list("kmm", flat=True)),
+            {"建筑材料及构配件", "市政工程材料"},
+        )
+        subject.refresh_from_db()
+        self.assertIsNotNone(subject.converted_at)
+        # 没完成的目标没有被换掉，补训后还能再换
+        batch2 = self._batch()
+        self.assertEqual(self._candidate_targets(batch2), [(subject.id, "道路工程")])
+        self._finish(batch2, subject, target="道路工程")
+        services.run_edu_renewal(batch2, actor=self.assoc)
+        self.assertEqual(
+            set(cert.subjects.filter(prev_cert_no="").values_list("kmm", flat=True)),
+            {"建筑材料及构配件", "市政工程材料", "道路工程"},
+        )
+        cert.refresh_from_db()
+        self.assertEqual(cert.renew_count, 2)
+
+    # -- 来源链路：老证编号 → 老科目；合格证编号 → 当代科目；批次 → 换了哪些 --
+    def test_source_chain_queries(self):
+        cert = self._person(prev_cert_no="浙质检099401")
+        subject = self._legacy(cert, "见证取样检测（通用）", "建筑材料及构配件")
+        self._photo()
+        batch = self._batch()
+        self._finish(batch, subject, target="市政工程材料")
+        services.run_edu_renewal(batch, actor=self.assoc)
+
+        # 1) 按上一版培训证编号查老科目
+        self.assertEqual([row.id for row in services.legacy_subjects("浙质检099401")], [subject.id])
+        # 2) 按合格证编号查当代科目
+        current = list(services.current_subjects(cert.hgz_no))
+        self.assertEqual([row.kmm for row in current], ["市政工程材料"])
+        # 3) 按批次查这批换了哪些
+        converted = list(services.batch_converted_subjects(batch))
+        self.assertEqual([row.kmm for row in converted], ["市政工程材料"])
+        # 4) 从哪条老科目换来的：新行指回老行与批次，老行留转换标记
+        self.assertEqual(current[0].source_subject_id, subject.id)
+        self.assertEqual(current[0].converted_batch_id, batch.id)
+        chain = services.conversion_chain(subject)
+        self.assertEqual([row.id for row in chain["derived"]], [current[0].id])
+        self.assertEqual(chain["converted"], {"市政工程材料"})
+        self.assertEqual(chain["targets"], ["建筑材料及构配件", "市政工程材料", "道路工程"])
+        subject.refresh_from_db()
+        self.assertIsNotNone(subject.converted_at)
+        self.assertEqual(subject.converted_batch_id, batch.id)
+        # 老行本身不被改写
+        self.assertEqual((subject.legacy_major, subject.kmm, subject.prev_cert_no),
+                         ("见证取样检测（通用）", "建筑材料及构配件", "浙质检099401"))
 
     def test_pdf_only_renders_current_subjects(self):
         cert = self._person()
@@ -2487,24 +2599,22 @@ class EduSubjectGranularityTests(TestCase):
         ]
         first = services.import_prev_subjects(persons, actor=self.assoc)
         self.assertEqual(first["people"], 1)
-        self.assertEqual(first["created"], 3)  # 通用 → 三个现行专业
+        self.assertEqual(first["created"], 1)  # 一条老科目一行，一对多不在这里展开
         self.assertEqual(first["skipped"], 2)  # 已取消 1 条 + 缺身份证 1 条
 
         cert = Certificate.objects.get(sfzhm=ID_MALE_1980)
         self.assertEqual(cert.hgz_no, "浙质检077001")
         rows = cert.subjects.filter(prev_cert_no="浙质检077001")
-        self.assertEqual(rows.count(), 3)
-        self.assertEqual(
-            set(rows.values_list("legacy_major", flat=True)), {"见证取样检测（通用）"}
-        )
+        self.assertEqual(rows.count(), 1)
+        self.assertEqual(rows.first().legacy_major, "见证取样检测（通用）")
 
         again = services.import_prev_subjects(persons, actor=self.assoc)
         self.assertEqual(again["created"], 0)
-        self.assertEqual(again["existing"], 3)
+        self.assertEqual(again["existing"], 1)
 
-        # 已取消的科目不进候选名单
+        # 已取消的科目不进候选名单；一对多的老科目按目标专业逐项列
         batch = self._batch()
         self.assertEqual(
-            sorted(row.kmm for row in services.edu_candidates(batch)),
+            sorted(target for _, target in self._candidate_targets(batch)),
             ["市政工程材料", "建筑材料及构配件", "道路工程"],
         )

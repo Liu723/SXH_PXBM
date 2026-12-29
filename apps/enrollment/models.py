@@ -1607,6 +1607,16 @@ class CertificateSubject(models.Model):
         related_name="converted_subjects",
         verbose_name="转换批次",
     )
+    # 来源链路：换证生成的新科目行指回被换掉的上一版科目行（老行原样保留）
+    source_subject = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="source_subject_id",
+        related_name="derived_subjects",
+        verbose_name="来源上一版科目",
+    )
     note = models.CharField("备注", max_length=200, blank=True, default="")
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
@@ -1882,6 +1892,8 @@ class EduEnrollment(models.Model):
     xm = models.CharField("姓名", max_length=32, blank=True, default="")
     hgz_no = models.CharField("合格证编号", max_length=32, blank=True, default="")
     major = models.CharField("继续教育专业", max_length=60, blank=True, default="")
+    # 目标专业：一对多的老科目在报名时由人自选（报 1 个或 3 个都行），换证只按它生成
+    target_major = models.CharField("目标专业（换证后）", max_length=60, blank=True, default="")
     result = models.CharField(
         "培训结果", max_length=16, choices=RESULT_CHOICES, default=RESULT_UNTRAINED
     )
@@ -1918,7 +1930,10 @@ class EduEnrollment(models.Model):
         verbose_name = "继续教育报名"
         verbose_name_plural = "继续教育报名"
         constraints = [
-            models.UniqueConstraint(fields=["batch", "subject"], name="uniq_edu_batch_subject")
+            # 一个老科目在一批里可以报多个目标专业（一对多自选），目标不同就是不同报名行
+            models.UniqueConstraint(
+                fields=["batch", "subject", "target_major"], name="uniq_edu_batch_subject"
+            )
         ]
         indexes = [
             models.Index(fields=["sfzhm"], name="idx_edu_enroll_sfzhm"),

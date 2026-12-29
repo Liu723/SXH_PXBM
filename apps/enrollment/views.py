@@ -978,18 +978,25 @@ def cert_list(request):
 def cert_detail(request, hgz_no: str):
     _association_only(request)
     cert = get_object_or_404(Certificate, hgz_no=hgz_no)
+    legacy_rows = [
+        services.conversion_chain(row)
+        for row in cert.subjects.filter(prev_cert_no__gt="")
+        .prefetch_related("derived_subjects")
+        .order_by("legacy_major", "kmm")
+    ]
     return render(
         request,
         "enrollment/cert_detail.html",
         {
             "cert": cert,
-            "subjects": cert.subjects.order_by("km_code", "category"),
+            "subjects": cert.subjects.filter(prev_cert_no="").order_by("kmm", "category"),
+            "legacy_rows": legacy_rows,
             "changes": cert.changes.order_by("-change_date", "-created_at"),
             "audits": AuditLog.objects.filter(
                 object_type=AuditLog.OBJECT_CERTIFICATE, object_id=cert.id
             ).order_by("-created_at")[:30],
             "pending": cert.subjects.filter(
-                state=CertificateSubject.STATE_PRE_ISSUED
+                state=CertificateSubject.STATE_PRE_ISSUED, prev_cert_no=""
             ).count(),
             "can_revoke": services.is_province_association(request.user),
         },
@@ -1621,7 +1628,15 @@ def edu_batch_detail(request, pk: str):
     _association_only(request)
     batch = get_object_or_404(EduBatch, pk=pk)
     keyword = (request.GET.get("q") or "").strip()
-    enrollments = batch.enrollments.select_related("certificate", "subject").order_by("xm")
+    enrollments = batch.enrollments.select_related("certificate", "subject").order_by("xm", "target_major")
+    enrollment_rows = [
+        {
+            "enrollment": row,
+            "converted": bool(row.target_major)
+            and row.subject.derived_subjects.filter(kmm=row.target_major).exists(),
+        }
+        for row in enrollments
+    ]
     latest_task = batch.tasks.order_by("-started_at").first()
     return render(
         request,
@@ -1631,17 +1646,18 @@ def edu_batch_detail(request, pk: str):
             "keyword": keyword,
             "candidates": services.edu_candidates(batch, keyword),
             "enrollments": enrollments,
+            "enrollment_rows": enrollment_rows,
             "results": EduEnrollment.RESULT_CHOICES,
             "tasks": batch.tasks.order_by("-started_at")[:10],
             "latest_task": latest_task,
             "done_count": enrollments.filter(result=EduEnrollment.RESULT_DONE).count(),
-            "renewed_count": enrollments.filter(renewed_at__isnull=False).count(),
+            "renewed_count": sum(1 for row in enrollment_rows if row["converted"]),
             "can_run": batch.state != EduBatch.STATE_DRAFT
-            and enrollments.filter(
-                result=EduEnrollment.RESULT_DONE,
-                renewed_at__isnull=True,
-                subject__converted_at__isnull=True,
-            ).exists(),
+            and any(
+                not row["converted"]
+                and row["enrollment"].result == EduEnrollment.RESULT_DONE
+                for row in enrollment_rows
+            ),
             "association": True,
         },
     )
@@ -1669,9 +1685,13 @@ def edu_enroll(request, pk: str):
     _association_only(request)
     batch = get_object_or_404(EduBatch, pk=pk)
     try:
+        picks = []
+        for value in request.POST.getlist("pick"):
+            subject_id, _, target = value.partition("|")
+            picks.append((subject_id, target))
         result = services.enroll_edu(
             batch,
-            request.POST.getlist("subject_id"),
+            picks,
             actor=request.user,
             major=request.POST.get("major", ""),
             ip=_ip(request),

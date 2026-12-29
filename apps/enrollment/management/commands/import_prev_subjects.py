@@ -64,10 +64,10 @@ class Command(BaseCommand):
                 for major in legacy_major.split_majors(person["subjects"]):
                     names = legacy_major.normalize_major(major)
                     if names:
-                        mapped += len(names)
+                        mapped += 1  # 一条老科目一行，目标专业在报名时自选
                         self.stdout.write(
                             f"  {person['sfzhm']} {person['xm']} {person['prev_cert_no']} "
-                            f"{major} → {'、'.join(names)}"
+                            f"{major} → 目标可选：{'、'.join(names)}"
                         )
                     else:
                         skipped += 1
@@ -76,7 +76,7 @@ class Command(BaseCommand):
                         )
             self.stdout.write(
                 self.style.WARNING(
-                    f"[dry-run] 老培训证 {len(persons)} 条，可映射科目 {mapped} 个，跳过 {skipped} 个"
+                    f"[dry-run] 老培训证 {len(persons)} 条，可迁入老科目 {mapped} 行，跳过 {skipped} 个"
                 )
             )
             return

@@ -44,8 +44,9 @@
 <div class="card" id="enroll">
   <h2>报名（上一版培训证科目，一人可报多个科目）</h2>
   <div class="muted" style="margin-bottom:10px">
-    候选口径：上一版培训证编号非空、且尚未完成继续教育换证的**科目**。
-    同一人只要还有未转换科目就还在名单里（已有新证也不剔除）；已取消的老科目不进名单。
+    候选口径：上一版培训证编号非空、且还有**没换过**的目标专业。
+    一条老科目对多个现行专业时按「老科目 × 目标专业」逐项列出，勾几个就报几个（1 个或 3 个都行），
+    换证只按实际报名的目标专业生成。同一人只要还有可选目标就还在名单里（已有新证也不剔除）。
   </div>
   <form method="get" class="inline-form">
     <div class="field" style="min-width:240px">
@@ -64,22 +65,26 @@
       <thead>
         <tr>
           <th style="width:36px"></th><th>姓名</th><th>身份证号</th>
-          <th>上一版培训证编号</th><th>上一版专业</th><th>换证后专业</th><th>当前单位</th>
+          <th>上一版培训证编号</th><th>上一版专业</th><th>目标专业（换证后）</th>
+          <th>已换目标</th><th>当前单位</th>
         </tr>
       </thead>
       <tbody>
         {% for candidate in candidates %}
         <tr>
-          <td><input type="checkbox" name="subject_id" value="{{ candidate.id }}"></td>
-          <td>{{ candidate.certificate.xm }}</td>
-          <td>{{ candidate.certificate.sfzhm }}</td>
-          <td>{{ candidate.prev_cert_no }}</td>
-          <td>{{ candidate.legacy_major|default:candidate.kmm }}</td>
-          <td>{{ candidate.kmm }}</td>
-          <td>{{ candidate.certificate.dwm|default:"待入职" }}</td>
+          <td>
+            <input type="checkbox" name="pick" value="{{ candidate.subject.id }}|{{ candidate.target }}">
+          </td>
+          <td>{{ candidate.subject.certificate.xm }}</td>
+          <td>{{ candidate.subject.certificate.sfzhm }}</td>
+          <td>{{ candidate.subject.prev_cert_no }}</td>
+          <td>{{ candidate.subject.legacy_major|default:candidate.subject.kmm }}</td>
+          <td>{{ candidate.target }}</td>
+          <td>{{ candidate.converted|join:"、"|default:"—" }}</td>
+          <td>{{ candidate.subject.certificate.dwm|default:"待入职" }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="7" class="muted">没有可报名的科目（都已转换或都已报名）。</td></tr>
+        <tr><td colspan="8" class="muted">没有可报名的目标专业（都已转换或都已报名）。</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -89,31 +94,30 @@
 {% endif %}
 
 <div class="card" id="results">
-  <h2>报名名单与培训结果（按科目）</h2>
+  <h2>报名名单与培训结果（按「老科目 × 目标专业」）</h2>
   <table>
     <thead>
       <tr>
         <th>姓名</th><th>身份证号</th><th>上一版培训证编号</th>
-        <th>上一版专业</th><th>换证后专业</th><th>培训结果</th><th>学分</th>
+        <th>上一版专业</th><th>目标专业</th><th>培训结果</th><th>学分</th>
         <th>培训日期</th><th>换证</th><th>操作</th>
       </tr>
     </thead>
     <tbody>
-      {% for row in enrollments %}
+      {% for item in enrollment_rows %}
+      {% with row=item.enrollment %}
       <tr>
         <td>{{ row.xm }}</td>
         <td>{{ row.sfzhm }}</td>
         <td>{{ row.hgz_no|default:"—" }}</td>
         <td>{{ row.subject.legacy_major|default:row.subject_name }}</td>
-        <td>{{ row.subject.kmm|default:"—" }}</td>
+        <td>{{ row.target_major }}</td>
         <td>{{ row.get_result_display }}</td>
         <td>{{ row.credit|default:"—" }}</td>
         <td>{{ row.trained_at|date:"Y-m-d"|default:"—" }}</td>
         <td>
-          {% if row.renewed_at %}
+          {% if item.converted %}
           <span class="badge badge-success">已换证</span>
-          {% elif row.subject.converted_at %}
-          <span class="badge badge-success">已在其它批次转换</span>
           {% else %}
           <span class="badge badge-pending">未换证</span>
           {% endif %}
@@ -133,6 +137,7 @@
           </form>
         </td>
       </tr>
+      {% endwith %}
       {% empty %}
       <tr><td colspan="10" class="muted">本批次还没有报名科目。</td></tr>
       {% endfor %}
@@ -143,9 +148,9 @@
 <div class="card" id="run">
   <h2>一键批量换证</h2>
   <div class="muted" style="margin-bottom:10px">
-    对「培训结果=完成且尚未转换」的**科目**逐条换证：只转这些科目，
-    未完成科目留在上一版培训证侧；沿用原编号与原版本、同一人同批换证次数只 +1、
-    自动写一条「继续教育」变更记录（含上一版科目与学分），并只渲染当代科目重出 PDF。
+    对「培训结果=完成且目标专业还没换过」的报名行逐条换证：只生成**报名的那个目标专业**，
+    没报名 / 没完成的目标专业不换，旧科目留在上一版培训证侧；沿用原编号与原版本、
+    同一人同批换证次数只 +1、新科目行指回老科目行与本批次，并只渲染当代科目重出 PDF。
   </div>
   <form method="post" action="{% url 'enrollment:edu-run' batch.id %}">
     {% csrf_token %}
