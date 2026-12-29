@@ -311,8 +311,8 @@ class CompatRulesTest(SimpleTestCase):
             ],
         )
 
-    def test_kms_indoor_env_filtered_and_parent_structure_renamed(self):
-        """回包口径：室内环境整条过滤；主体结构调整为大类名；都不是字符串截断。"""
+    def test_kms_keeps_indoor_env_and_renames_parent_structure(self):
+        """回包口径（以实采 golden 为准）：室内环境原样输出；主体结构调整为大类名；不是截断。"""
         from apps.compat.kms import build_kms
 
         def row(name, **kwargs):
@@ -327,7 +327,6 @@ class CompatRulesTest(SimpleTestCase):
                 row("主体结构及装饰装修（主体结构）", **ok),
                 # 早期遗留写法多一个「检测」：仍是同一科目，改名成大类名
                 row("主体结构及装饰装修（主体结构）检测", **ok),
-                row("主体结构及装饰装修（室内环境）检测", **ok),
                 # 名字只是前缀相同、不是同一科目：必须原样输出（不能截断）
                 row("主体结构及装饰装修（主体结构）改造", **ok),
                 row("建筑材料及构配件", **ok),
@@ -336,6 +335,7 @@ class CompatRulesTest(SimpleTestCase):
         self.assertEqual(
             [(item["km_status"], item["km_name"]) for item in kms],
             [
+                ("已考核", "主体结构及装饰装修（室内环境）"),
                 ("已考核", "主体结构及装饰装修"),
                 ("已考核", "主体结构及装饰装修"),
                 ("已考核", "主体结构及装饰装修（主体结构）改造"),
