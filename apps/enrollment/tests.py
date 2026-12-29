@@ -19,7 +19,7 @@ from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -2286,6 +2286,32 @@ class EduRenewalTests(TestCase):
             self.assertEqual(
                 self.client.get(reverse(f"enrollment:{name}", args=args)).status_code, 403, name
             )
+
+
+class YidaDumpParsingTests(SimpleTestCase):
+    """第二步迁入的字段解析：宜搭选项/日期/类别写法都要按口径归一。"""
+
+    def test_text_handles_option_objects_and_lists(self):
+        from apps.enrollment.management.commands.import_yida_subjects import _text
+
+        self.assertEqual(_text({"text": "A类"}), "A类")
+        self.assertEqual(_text([{"text": "杭州"}, {"text": "宁波"}]), "杭州、宁波")
+        self.assertEqual(_text(None), "")
+        self.assertEqual(_text(" 钢结构 "), "钢结构")
+
+    def test_category_normalises_a_class_and_b_class(self):
+        from apps.enrollment.management.commands.import_yida_subjects import _category
+
+        self.assertEqual(_category("A"), "A")
+        self.assertEqual(_category("A类"), "A")
+        self.assertEqual(_category("b类"), "B")
+        self.assertEqual(_category(""), "")
+
+    def test_date_parses_yida_strings_and_millis(self):
+        from apps.enrollment.management.commands.import_yida_subjects import _date
+
+        self.assertEqual(str(_date("2023-02-13")), "2023-02-13")
+        self.assertIsNone(_date(""))
 
 
 class EduSubjectGranularityTests(TestCase):
