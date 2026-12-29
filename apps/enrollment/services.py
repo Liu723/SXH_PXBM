@@ -34,6 +34,9 @@ from .models import (
     KsglKscjPxz,
     KsglKscc,
     Material,
+    OpPublicity,
+    OpRecallItem,
+    OpScore,
     PromiseApplication,
     PromiseMaterial,
     PromisePerson,
@@ -1724,3 +1727,415 @@ def revoke_subjects(
         ip=ip,
     )
     return subjects
+
+
+# ---------------------------------------------------------------------------
+# 实操考核与考核结果公示（M6）
+#
+# 流程：机构录入（六值结果 + 首考/补考）→ 协会确认 → 生成结果公示 →
+# 开始公示 → 公示确认（写证书科目实操结论 + 生成待撤证清单 + 未通过进待补考）
+# → 省协会按清单执行撤证（复用 `revoke_subjects`）。
+# 公示仍是状态位，不做时间卡点。
+# ---------------------------------------------------------------------------
+OP_CATEGORIES = {"A", "B"}
+
+
+def default_op_category(application: Application) -> str:
+    """默认带出该报名单在承诺人员里的类别（没有就按 A 类）。"""
+    person = (
+        PromisePerson.objects.filter(application=application).order_by("-created_at").first()
+    )
+    return person.category if person else "A"
+
+
+def _op_parse_score(raw):
+    """实操分数可空；填了就必须是 0-100 的数字。"""
+    text = (str(raw).strip() if raw is not None else "")
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise ValidationError("实操分数必须填数字（不填则留空）") from exc
+    if not 0 <= value <= 100:
+        raise ValidationError("实操分数必须在 0-100 之间")
+    return round(value, 2)
+
+
+@transaction.atomic
+def record_op_score(
+    *,
+    actor,
+    application: Application,
+    category: str,
+    attempt: str,
+    result: str,
+    exam_date=None,
+    score=None,
+    exam_place: str = "",
+    note: str = "",
+    ip: str = "",
+) -> OpScore:
+    """机构录入实操考核结果（同一人同科目同类别同轮次只一条，未确认前可改）。"""
+    unit = require_unit(actor)
+    pxbm = application.pxbm
+    if pxbm.dwid != unit.dwid:
+        raise PermissionDenied(f"{pxbm.xm} 不属于本单位，不能录入实操成绩")
+    if application.state != Application.STATE_APPROVED:
+        raise ValidationError("报名尚未审核通过，不能录入实操成绩")
+
+    category = (category or "").strip().upper()
+    if category not in OP_CATEGORIES:
+        raise ValidationError("承诺类别只能是 A 类或 B 类")
+    if attempt not in {value for value, _ in OpScore.ATTEMPT_CHOICES}:
+        raise ValidationError("考核轮次只能是首考或补考")
+    if result not in {value for value, _ in OpScore.RESULT_CHOICES}:
+        raise ValidationError("考核结果只能是通过、未通过、缺考、违纪、弃考、参考")
+    score_value = _op_parse_score(score)
+
+    existing = (
+        OpScore.objects.select_for_update()
+        .filter(
+            batch=application.batch,
+            sfzhm=pxbm.sfzhm or "",
+            km_code=pxbm.km_code or "",
+            category=category,
+            attempt=attempt,
+        )
+        .first()
+    )
+    if existing is not None and existing.state == OpScore.STATE_CONFIRMED:
+        raise ValidationError("该科目该类别的这一轮成绩已由协会确认，不能再修改")
+
+    fields = {
+        "application": application,
+        "yyyy": pxbm.yyyy or "",
+        "djc": pxbm.djc or "",
+        "dwid": pxbm.dwid or "",
+        "dwm": pxbm.dwm or "",
+        "area_code": pxbm.area_code or "",
+        "area_name": pxbm.area_name or "",
+        "xm": pxbm.xm or "",
+        "xb": pxbm.xb or "",
+        "kmm": pxbm.kmm or "",
+        "result": result,
+        "score": score_value,
+        "exam_date": exam_date,
+        "exam_place": exam_place[:300],
+        "note": note[:200],
+        "recorded_by": actor if getattr(actor, "pk", None) else None,
+        "state": OpScore.STATE_RECORDED,
+    }
+    if existing is None:
+        record = OpScore.objects.create(
+            batch=application.batch,
+            sfzhm=pxbm.sfzhm or "",
+            km_code=pxbm.km_code or "",
+            category=category,
+            attempt=attempt,
+            **fields,
+        )
+    else:
+        for key, value in fields.items():
+            setattr(existing, key, value)
+        existing.confirmed_by = None
+        existing.confirmed_at = None
+        existing.save()
+        record = existing
+
+    # 1:1 回写老表口径（通过 1 / 未通过 2 / 其余 0）
+    pxbm.op_zt = OpScore.RESULT_TO_OP_ZT.get(result, "0")
+    pxbm.save(update_fields=["op_zt"])
+
+    _audit(
+        application=application,
+        actor=actor,
+        action=AuditLog.ACTION_OP_SCORE_RECORD,
+        object_type=AuditLog.OBJECT_OP_SCORE,
+        object_id=record.id,
+        to_state=OpScore.STATE_RECORDED,
+        basis=f"{record.kmm}{record.category} {record.get_attempt_display()}",
+        detail={
+            "姓名": record.xm,
+            "结果": record.get_result_display(),
+            "轮次": record.get_attempt_display(),
+            "回写 pxbm.op_zt": pxbm.op_zt,
+            "更新已有记录": existing is not None,
+        },
+        ip=ip,
+    )
+    return record
+
+
+@transaction.atomic
+def confirm_op_scores(
+    *, actor, batch, km_code: str = "", category: str = "", ip: str = ""
+) -> list[OpScore]:
+    """协会确认实操成绩：recorded → confirmed，并把报名单阶段推到「实操已考核」。"""
+    queryset = OpScore.objects.select_for_update().filter(
+        batch=batch, state=OpScore.STATE_RECORDED
+    )
+    if km_code:
+        queryset = queryset.filter(km_code=km_code)
+    if category:
+        queryset = queryset.filter(category=category)
+    scores = list(queryset.select_related("application").order_by("km_code", "category", "xm"))
+    if not scores:
+        raise ValidationError("没有待确认的实操成绩（机构录入后才会出现在这里）")
+
+    now = timezone.now()
+    for score in scores:
+        score.state = OpScore.STATE_CONFIRMED
+        score.confirmed_by = actor if getattr(actor, "pk", None) else None
+        score.confirmed_at = now
+        score.save(update_fields=["state", "confirmed_by", "confirmed_at", "updated_at"])
+
+        application = score.application
+        from_stage = application.stage if application else ""
+        if application is not None and application.stage != Application.STAGE_PRACTICAL:
+            application.stage = Application.STAGE_PRACTICAL
+            application.save(update_fields=["stage", "updated_at"])
+        _audit(
+            application=application,
+            actor=actor,
+            action=AuditLog.ACTION_OP_SCORE_CONFIRM,
+            object_type=AuditLog.OBJECT_OP_SCORE,
+            object_id=score.id,
+            from_state=from_stage,
+            to_state=Application.STAGE_PRACTICAL if application else OpScore.STATE_CONFIRMED,
+            basis=f"{score.kmm}{score.category} {score.get_attempt_display()}",
+            detail={"姓名": score.xm, "结果": score.get_result_display()},
+            ip=ip,
+        )
+    return scores
+
+
+@transaction.atomic
+def generate_op_publicity(*, actor, batch, note: str = "", ip: str = "") -> list[OpPublicity]:
+    """把本批次「协会已确认且未公示」的实操成绩按 科目 × 类别 分组生成公示名单。"""
+    scores = list(
+        OpScore.objects.filter(
+            batch=batch, state=OpScore.STATE_CONFIRMED, publicity__isnull=True
+        ).order_by("km_code", "category", "xm")
+    )
+    if not scores:
+        raise ValidationError("该批次没有待公示的实操成绩（需先由协会确认成绩）")
+
+    groups: dict[tuple[str, str, str], list[OpScore]] = {}
+    for score in scores:
+        groups.setdefault((score.km_code, score.kmm, score.category), []).append(score)
+
+    created: list[OpPublicity] = []
+    for (km_code, kmm, category), items in groups.items():
+        used = OpPublicity.objects.filter(
+            yyyy=batch.yyyy or "",
+            djc=batch.djc or "",
+            km_code=km_code,
+            category=category,
+        ).count()
+        batch_no = f"SJ{batch.yyyy or ''}{batch.djc or ''}-{km_code}{category}-{used + 1:02d}"
+        passed = sum(1 for item in items if item.passed)
+        publicity = OpPublicity.objects.create(
+            batch_no=batch_no,
+            batch=batch,
+            yyyy=batch.yyyy or "",
+            djc=batch.djc or "",
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=OpPublicity.STATE_NONE,
+            score_count=len(items),
+            pass_count=passed,
+            fail_count=len(items) - passed,
+            note=note[:200],
+            generated_by=actor if getattr(actor, "pk", None) else None,
+        )
+        OpScore.objects.filter(pk__in=[item.pk for item in items]).update(publicity=publicity)
+        _audit(
+            application=None,
+            actor=actor,
+            action=AuditLog.ACTION_OP_PUBLICITY_GENERATE,
+            object_type=AuditLog.OBJECT_OP_PUBLICITY,
+            object_id=publicity.id,
+            to_state=OpPublicity.STATE_NONE,
+            basis=batch_no,
+            detail={
+                "科目": kmm,
+                "类别": category,
+                "考核人数": len(items),
+                "通过": passed,
+                "未通过": len(items) - passed,
+            },
+            ip=ip,
+        )
+        created.append(publicity)
+    return created
+
+
+@transaction.atomic
+def start_op_publicity(publicity: OpPublicity, *, actor, ip: str = "") -> OpPublicity:
+    """未公示 → 公示期（人工点，不判断天数）。"""
+    if publicity.state != OpPublicity.STATE_NONE:
+        raise ValidationError("只有「未公示」的名单可以开始公示")
+    publicity.state = OpPublicity.STATE_PERIOD
+    publicity.started_at = timezone.now()
+    publicity.save(update_fields=["state", "started_at"])
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_OP_PUBLICITY_START,
+        object_type=AuditLog.OBJECT_OP_PUBLICITY,
+        object_id=publicity.id,
+        from_state=OpPublicity.STATE_NONE,
+        to_state=OpPublicity.STATE_PERIOD,
+        basis=publicity.batch_no,
+        ip=ip,
+    )
+    return publicity
+
+
+@transaction.atomic
+def confirm_op_publicity(
+    publicity: OpPublicity, *, actor, basis: str = "", ip: str = ""
+) -> OpPublicity:
+    """公示期 → 已公示：写证书科目实操结论、生成待撤证清单、未通过进待补考。"""
+    if publicity.state != OpPublicity.STATE_PERIOD:
+        raise ValidationError("先点「开始公示」，再点「公示确认」")
+
+    publicity.state = OpPublicity.STATE_PUBLISHED
+    publicity.confirmed_by = actor if getattr(actor, "pk", None) else None
+    publicity.confirmed_at = timezone.now()
+    publicity.save(update_fields=["state", "confirmed_by", "confirmed_at"])
+
+    pending = 0
+    for score in publicity.scores.select_related("application").order_by("category", "xm"):
+        cert = Certificate.objects.filter(sfzhm=(score.sfzhm or "").upper()).first()
+        subject = None
+        if cert is not None:
+            subject = cert.subjects.filter(
+                km_code=score.km_code or "", category=score.category or ""
+            ).first()
+            if subject is not None and subject.state != CertificateSubject.STATE_REVOKED:
+                subject.practical_result = score.get_result_display()[:24]
+                subject.save(update_fields=["practical_result", "updated_at"])
+
+        if not score.passed:
+            has_subject = subject is not None and subject.state != CertificateSubject.STATE_REVOKED
+            OpRecallItem.objects.create(
+                publicity=publicity,
+                score=score,
+                certificate=cert,
+                subject=subject,
+                xm=score.xm or "",
+                sfzhm=score.sfzhm or "",
+                dwm=score.dwm or "",
+                km_code=score.km_code or "",
+                kmm=score.kmm or "",
+                category=score.category or "",
+                attempt=score.attempt,
+                result=score.result,
+                state=(
+                    OpRecallItem.STATE_PENDING if has_subject else OpRecallItem.STATE_SKIPPED
+                ),
+                reason="" if has_subject else "没有有效证书科目可撤",
+            )
+            if has_subject:
+                pending += 1
+
+        _audit(
+            application=score.application,
+            actor=actor,
+            action=AuditLog.ACTION_OP_PUBLICITY_CONFIRM,
+            object_type=AuditLog.OBJECT_OP_PUBLICITY,
+            object_id=publicity.id,
+            from_state=OpPublicity.STATE_PERIOD,
+            to_state=score.result,
+            basis=(basis or publicity.batch_no)[:200],
+            detail={
+                "公示批次": publicity.batch_no,
+                "实操结果": score.get_result_display(),
+                "轮次": score.get_attempt_display(),
+                "证书编号": cert.hgz_no if cert else "",
+            },
+            ip=ip,
+        )
+
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_OP_PUBLICITY_CONFIRM,
+        object_type=AuditLog.OBJECT_OP_PUBLICITY,
+        object_id=publicity.id,
+        from_state=OpPublicity.STATE_PERIOD,
+        to_state=OpPublicity.STATE_PUBLISHED,
+        basis=(basis or publicity.batch_no)[:200],
+        detail={
+            "考核人数": publicity.score_count,
+            "未通过": publicity.fail_count,
+            "待撤证": pending,
+        },
+        ip=ip,
+    )
+    return publicity
+
+
+def op_retake_rows(*, dwid: str = "") -> list[OpScore]:
+    """实操待补考：已确认、非通过，且同科目同类别还没有通过记录。
+
+    以「人 × 科目 × 类别」的最新口径判断：补考通过后自动从待补考清单消失。
+    """
+    queryset = OpScore.objects.filter(state=OpScore.STATE_CONFIRMED)
+    if dwid:
+        queryset = queryset.filter(dwid=dwid)
+    rows = list(queryset.order_by("km_code", "category", "xm"))
+    passed = {(row.sfzhm.upper(), row.km_code, row.category) for row in rows if row.passed}
+    return [
+        row
+        for row in rows
+        if not row.passed and (row.sfzhm.upper(), row.km_code, row.category) not in passed
+    ]
+
+
+@transaction.atomic
+def execute_op_recall(
+    item: OpRecallItem, *, actor, reason: str = "", ip: str = ""
+) -> OpRecallItem:
+    """按清单执行撤证：复用 `revoke_subjects`（按类别撤），同证书同类别其余项一起落定。"""
+    item = OpRecallItem.objects.select_for_update().select_related("certificate").get(pk=item.pk)
+    if item.state != OpRecallItem.STATE_PENDING:
+        raise ValidationError("该条不是「待撤证」状态")
+    cert = item.certificate
+    if cert is None:
+        raise ValidationError("该人员没有证书，无法撤证")
+
+    reason = (reason or "").strip() or f"{item.kmm}{item.category}实操{item.get_result_display()}"
+    subjects = revoke_subjects(cert, categories=[item.category], actor=actor, reason=reason, ip=ip)
+
+    now = timezone.now()
+    OpRecallItem.objects.filter(
+        certificate=cert, category=item.category, state=OpRecallItem.STATE_PENDING
+    ).update(
+        state=OpRecallItem.STATE_REVOKED,
+        revoked_by=actor if getattr(actor, "pk", None) else None,
+        revoked_at=now,
+        reason=reason[:200],
+    )
+    item.refresh_from_db()
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_OP_RECALL,
+        object_type=AuditLog.OBJECT_OP_RECALL,
+        object_id=item.id,
+        from_state=OpRecallItem.STATE_PENDING,
+        to_state=OpRecallItem.STATE_REVOKED,
+        basis=reason[:200],
+        detail={
+            "姓名": item.xm,
+            "合格证编号": cert.hgz_no,
+            "撤证科目": "、".join(f"{s.kmm}{s.category}" for s in subjects),
+            "清单批次": item.publicity.batch_no,
+        },
+        ip=ip,
+    )
+    return item

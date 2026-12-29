@@ -54,6 +54,16 @@ urlpatterns = [
     path("cert-pdf/<str:sfzhm>/", views.cert_pdf_file, name="cert-pdf"),
     # 证书查验页（扫码页，公开）
     path("verify/<str:hgz_no>/", views.cert_verify, name="cert-verify"),
+    # 实操考核与结果公示（M6）：字面量路由同样要在 <str:pk>/ 之前
+    path("op-scores/", views.op_scores, name="op-scores"),
+    path("op-retakes/", views.op_retakes, name="op-retakes"),
+    path("op-review/", views.op_review, name="op-review"),
+    path("op-publicity/", views.op_publicities, name="op-publicities"),
+    path("op-publicity/<str:pk>/", views.op_publicity_detail, name="op-publicity-detail"),
+    path("op-publicity/<str:pk>/start/", views.op_publicity_start, name="op-publicity-start"),
+    path("op-publicity/<str:pk>/confirm/", views.op_publicity_confirm, name="op-publicity-confirm"),
+    path("op-recalls/", views.op_recalls, name="op-recalls"),
+    path("op-recalls/<str:pk>/revoke/", views.op_recall_execute, name="op-recall-execute"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

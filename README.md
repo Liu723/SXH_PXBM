@@ -326,7 +326,7 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - 公示名单导出用 `openpyxl` 现场生成（表头：序号/姓名/身份证号/单位名称/科目/承诺类别/公示状态），未做名单模板盖章版
 - 承诺材料只做上传与下载，没有逐件审核状态（审批结论在申请级别）
 - 宜搭侧字段（`checkboxField_ly6kq0sq` 科目类别、`selectField_lol5numx` 公示状态等）只作口径参考，**不写宜搭**
-- 预发证（一键发证）、实操考核、考核结果公示与撤证属 M5，`application.cert_state` / `cert_no` 仍为空占位
+- 预发证（一键发证）与按类别撤证属 M5；实操考核与考核结果公示属 M6，`application.cert_state` / `cert_no` 由 M5 写入
 
 ## 证书、编号与换证（M5）
 
@@ -426,11 +426,91 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 
 ### 本节缺口
 
-- 实操考核结论（`practical_result`）留空，等实操考核模块写入
+- 证书科目行的 `practical_result` 由 M6「实操考核结果公示」写入（见下一节）
 - 宜搭「证书变更记录」表单只做字段对照，**不写宜搭**，人工编辑导入
 - 老证迁移（`PXZ_INFO` → `enroll_certificate`）属数据迁移段，本段未灌数据
 - 本地演练不覆盖 LibreOffice 转换与 OSS 上传/预签名两段（见上），生产部署需装 soffice 并配 OSS 环境变量
 - 撤证只做「按类别收回 + 删 PDF」，未做「撤销依据材料上传」与批量撤证
+
+## 实操考核与考核结果公示（M6）
+
+机构录入实操考核结果（六值 + 首考/补考）→ **协会确认成绩** → 生成结果公示 → 开始公示 → 公示确认
+（写证书科目实操结论 + 生成**待撤证清单** + 未通过科目进「实操待补考」）→ **省协会按清单撤证**。
+公示仍是状态位（`none → period → published`），**不做 7 天时间卡点**，「开始公示」「公示确认」都由工作人员人工点。
+
+### 老表结论：没有独立实操表
+
+只读探针（`_legacy_tmp/probe_op_tables.py`、`probe_op_values.py`）扫了 `SGZ2` 全部 221 张表的表名、表注释与列注释：
+
+| 老位置 | 结构 | 实测 | 结论 |
+|---|---|---|---|
+| `PXBM.OP_ZT` | 1 列，`0` 未设置 / `1` 通过 / `2` 未通过 | 91045 / 36469 / 51 | 实操结果的**唯一存量落点**，只有三值 |
+| `PXBM.FS2` | 实操分数 | 127565 行**全空** | 老系统从未录过实操分数 |
+| `R_TR`（13 列，`OP` / `OP_CH`） | 0/1/2 三值，**0 行** | 空表 | 地区协会**抽验结果接口表**，不是考核录入 |
+| `KSGL_KSCJ_PXZ` | 理论成绩（合格/不合格） | 0 行 | 理论考试用，与实操无关 |
+
+结论：**没有可 1:1 兼容的实操表**，按新域建 `enroll_op_*` 三张表；六值结果按下表回写老列，老系统读到的口径不变：
+
+| 六值结果 | 回写 `pxbm.op_zt` |
+|---|---|
+| 通过 | `1` |
+| 未通过 | `2` |
+| 缺考 / 违纪 / 弃考 / 参考 | `0`（老表放不下，保留「未设置」，**不会被误判为通过**） |
+
+### 新增表
+
+| 表 | 说明 |
+|---|---|
+| `enroll_op_score` | 实操成绩：一人 × 科目 × 类别 × 首考/补考一条，`result` 六值、`state`（recorded/confirmed）、`score` 可空、`exam_date`/`exam_place`、录入人/确认人；`(batch, sfzhm, km_code, category, attempt)` 唯一 |
+| `enroll_op_publicity` | 结果公示：`batch_no` 形如 `SJ202609-01A-01`（`SJ`+年月+次+`-`科目类别`-`序号），三态 + `score_count/pass_count/fail_count` |
+| `enroll_op_recall` | 待撤证清单：公示确认时按 科目 × 类别 生成，`state`（pending/revoked/skipped）+ 关联 `certificate` / `subject`，`(publicity, score)` 唯一 |
+
+同时给 `enroll_application.stage` 增加 **`practical`（实操已考核）**：协会确认实操成绩时推进，与理论成绩的 `examined` 衔接。
+
+### 服务与页面
+
+| 服务（[services.py](apps/enrollment/services.py)） | 说明 |
+|---|---|
+| `record_op_score()` | 机构录入（限本单位、报名须审核通过）；未确认前同一轮次可改（upsert），**已确认直接拒绝**；同步回写 `pxbm.op_zt` |
+| `confirm_op_scores()` | 协会确认：`recorded → confirmed`，报名单阶段推到 `practical`，逐条留审计 |
+| `generate_op_publicity()` | 已确认且未公示的成绩按 科目 × 类别 分组生成公示名单，统计通过/未通过 |
+| `start_op_publicity()` / `confirm_op_publicity()` | 三态推进；确认时写 `CertificateSubject.practical_result`、生成待撤证清单、未通过科目进待补考 |
+| `op_retake_rows()` | 待补考口径：已确认、非通过，且同科目同类别还没有通过记录（补考通过后自动消失） |
+| `execute_op_recall()` | 复用 `revoke_subjects()`（按类别撤 + 删 PDF + 「收回」变更记录），同证书同类别其余清单项一起落定 |
+
+| 入口 | 说明 |
+|---|---|
+| `GET/POST /enroll/op-scores/` | 机构侧录入台：按批次筛已审核通过人员，六值 + 首考/补考 + 日期 + 分数 + 备注 |
+| `GET /enroll/op-retakes/` | 待补考清单（机构只看本单位，协会看全部） |
+| `GET/POST /enroll/op-review/` | 协会确认台：按批次（可再按科目/类别）批量确认 |
+| `GET/POST /enroll/op-publicity/` | 结果公示台账：按批次生成名单 |
+| `GET /enroll/op-publicity/<id>/` | 公示详情：开始公示 / 公示确认 / 成绩表 / 待撤证清单 / 审计 |
+| `GET /enroll/op-recalls/` | 待撤证清单；`POST /enroll/op-recalls/<id>/revoke/` 执行撤证（**仅省协会**，普通协会账号 403） |
+
+审计动作：`op_score_record` / `op_score_confirm` / `op_publicity_generate` / `op_publicity_start` / `op_publicity_confirm` / `op_recall`，对象类型 `op_score` / `op_publicity` / `op_recall`。
+
+### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）
+
+```text
+[机构] 录实操成绩 200 结果=未通过 状态=recorded 科目=建筑工程材料见证取样检测A pxbm.op_zt=2
+[机构] 待补考页 200（协会确认前不入清单）含本人：否
+[协会] 确认实操成绩 200 成绩状态=confirmed 报名单阶段=practical
+[协会] 生成实操公示 200 SJ202609-01A-01 state=none 人数=1 通过=0 未通过=1
+[协会] 实操开始公示 200 state=period
+[协会] 实操公示确认 200 state=published 清单状态=pending 科目实操结论=未通过
+[协会] 待撤证清单 200 待撤证=1 页面含本人：是
+[协会] 待补考清单 200 条数=1
+[省协会] 按清单撤证 200 清单=revoked 科目=[(材料检测,A,revoked),(主体结构,A,revoked)] 证书=revoked PDF=无
+[接口] 清单撤证后重出 PDF code=200 data=撤证成功 文件=无
+[省协会] 手工撤 B 类（无科目）200 提示=是
+```
+
+### 本节缺口
+
+- 六值里的「参考」按**未通过**口径处理（进待补考、不撤证只有在已发证时才生成撤证项），老表无对应值，口径如需区分要业务再确认
+- 待补考清单只做查询，没有「补考批次/补考计划」实体；补考仍走同一录入台（轮次选「补考」）
+- 未做表格导入（机构逐个录入）；实际考核多为 Excel 批量，后续可加导入通道
+- 撤证执行按**类别**粒度（复用 M5 服务），清单项只做「哪条触发的」追溯；同类别多科目会一起收回
 
 ## 迁移红线（重要）
 

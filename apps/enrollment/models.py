@@ -281,11 +281,13 @@ class Application(models.Model):
     STAGE_ASSIGNED = "assigned"
     STAGE_TRAINED = "trained"
     STAGE_EXAMINED = "examined"
+    STAGE_PRACTICAL = "practical"
     STAGE_CHOICES = [
         (STAGE_NONE, "未编班"),
         (STAGE_ASSIGNED, "已编班"),
         (STAGE_TRAINED, "已培训"),
         (STAGE_EXAMINED, "已考试"),
+        (STAGE_PRACTICAL, "实操已考核"),
     ]
     stage = models.CharField(
         "培训阶段", max_length=16, choices=STAGE_CHOICES, blank=True, default=STAGE_NONE
@@ -503,6 +505,12 @@ class AuditLog(models.Model):
     ACTION_CERT_NUMBER = "cert_number"
     ACTION_CERT_PDF = "cert_pdf"
     ACTION_CERT_REVOKE = "cert_revoke"
+    ACTION_OP_SCORE_RECORD = "op_score_record"
+    ACTION_OP_SCORE_CONFIRM = "op_score_confirm"
+    ACTION_OP_PUBLICITY_GENERATE = "op_publicity_generate"
+    ACTION_OP_PUBLICITY_START = "op_publicity_start"
+    ACTION_OP_PUBLICITY_CONFIRM = "op_publicity_confirm"
+    ACTION_OP_RECALL = "op_recall"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -536,6 +544,12 @@ class AuditLog(models.Model):
         (ACTION_CERT_NUMBER, "证书编号取号"),
         (ACTION_CERT_PDF, "生成证书 PDF"),
         (ACTION_CERT_REVOKE, "证书撤证"),
+        (ACTION_OP_SCORE_RECORD, "录入实操成绩"),
+        (ACTION_OP_SCORE_CONFIRM, "实操成绩确认"),
+        (ACTION_OP_PUBLICITY_GENERATE, "生成实操结果公示"),
+        (ACTION_OP_PUBLICITY_START, "实操结果开始公示"),
+        (ACTION_OP_PUBLICITY_CONFIRM, "实操结果公示确认"),
+        (ACTION_OP_RECALL, "实操不合格撤证"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -547,6 +561,9 @@ class AuditLog(models.Model):
     OBJECT_PUBLICITY = "publicity"
     OBJECT_CERTIFICATE = "certificate"
     OBJECT_CERT_CHANGE = "cert_change"
+    OBJECT_OP_SCORE = "op_score"
+    OBJECT_OP_PUBLICITY = "op_publicity"
+    OBJECT_OP_RECALL = "op_recall"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
@@ -557,6 +574,9 @@ class AuditLog(models.Model):
         (OBJECT_PUBLICITY, "公示名单"),
         (OBJECT_CERTIFICATE, "证书"),
         (OBJECT_CERT_CHANGE, "证书变更记录"),
+        (OBJECT_OP_SCORE, "实操成绩"),
+        (OBJECT_OP_PUBLICITY, "实操结果公示"),
+        (OBJECT_OP_RECALL, "待撤证清单"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -1055,6 +1075,330 @@ class PromiseMaterial(models.Model):
 
     def __str__(self) -> str:
         return self.file_name
+
+
+# ---------------------------------------------------------------------------
+# 实操考核与考核结果公示（M6）
+#
+# 老库结论（2026-12-29 只读探针 `_legacy_tmp/probe_op_tables.py` /
+# `probe_op_values.py`）：SGZ2 的 221 张表里**没有**独立实操考核表；
+# 实操结果只落在 `PXBM.OP_ZT`（0 未设置 / 1 通过 / 2 未通过，实测
+# 91045 / 36469 / 51 行）与 `PXBM.FS2`（127565 行全空）；`R_TR`
+# 「地区协会培训承诺和抽验结果-接口表」的 `OP` / `OP_CH` 也是三值
+# （0/1/2，0 行），语义是抽验接口，不是考核录入。
+#
+# 六值结果（通过 / 未通过 / 缺考 / 违纪 / 弃考 / 参考）老表放不下，
+# 按新域建 `enroll_op_*` 三张表，并按 1:1 回写 `PXBM.OP_ZT`：
+# 通过 → 1、未通过 → 2，其余四值 → 0（保留「未设置」，老系统不会误判为通过）。
+# ---------------------------------------------------------------------------
+class OpScore(models.Model):
+    """实操考核成绩：一人 × 一科目 × 一类别 × 首考/补考 一条。
+
+    机构录入、协会确认；确认后不可再改（要改只能等下一轮考核录入补考）。
+    """
+
+    RESULT_PASS = "pass"
+    RESULT_FAIL = "fail"
+    RESULT_ABSENT = "absent"
+    RESULT_CHEAT = "cheat"
+    RESULT_QUIT = "quit"
+    RESULT_ATTEND = "attend"
+    RESULT_CHOICES = [
+        (RESULT_PASS, "通过"),
+        (RESULT_FAIL, "未通过"),
+        (RESULT_ABSENT, "缺考"),
+        (RESULT_CHEAT, "违纪"),
+        (RESULT_QUIT, "弃考"),
+        (RESULT_ATTEND, "参考"),
+    ]
+    # 只有「通过」算合格，其余五值都进待补考与待撤证清单
+    PASS_RESULTS = {RESULT_PASS}
+
+    ATTEMPT_FIRST = "first"
+    ATTEMPT_RETAKE = "retake"
+    ATTEMPT_CHOICES = [(ATTEMPT_FIRST, "首考"), (ATTEMPT_RETAKE, "补考")]
+
+    STATE_RECORDED = "recorded"
+    STATE_CONFIRMED = "confirmed"
+    STATE_CHOICES = [
+        (STATE_RECORDED, "已录入待确认"),
+        (STATE_CONFIRMED, "协会已确认"),
+    ]
+
+    # 老 `PXBM.OP_ZT` 只有三值，六值结果按下面的映射回写
+    RESULT_TO_OP_ZT = {
+        RESULT_PASS: "1",
+        RESULT_FAIL: "2",
+        RESULT_ABSENT: "0",
+        RESULT_CHEAT: "0",
+        RESULT_QUIT: "0",
+        RESULT_ATTEND: "0",
+    }
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="application_id",
+        related_name="op_scores",
+        verbose_name="报名记录",
+    )
+    batch = models.ForeignKey(
+        PxbmBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="batch_id",
+        related_name="op_scores",
+        verbose_name="报名批次",
+    )
+    publicity = models.ForeignKey(
+        "OpPublicity",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="publicity_id",
+        related_name="scores",
+        verbose_name="结果公示",
+    )
+    yyyy = models.CharField("年度", max_length=4, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
+    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="A")
+    attempt = models.CharField(
+        "考核轮次", max_length=8, choices=ATTEMPT_CHOICES, default=ATTEMPT_FIRST
+    )
+    result = models.CharField("考核结果", max_length=16, choices=RESULT_CHOICES)
+    score = models.DecimalField(
+        "实操分数（可空）", max_digits=8, decimal_places=2, null=True, blank=True
+    )
+    exam_date = models.DateField("考核日期", null=True, blank=True)
+    exam_place = models.CharField("考核地点", max_length=300, blank=True, default="")
+    state = models.CharField(
+        "确认状态", max_length=16, choices=STATE_CHOICES, default=STATE_RECORDED
+    )
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="recorded_by_id",
+        related_name="enroll_op_scores",
+        verbose_name="录入人",
+    )
+    recorded_at = models.DateTimeField("录入时间", auto_now_add=True)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="confirmed_by_id",
+        related_name="enroll_op_confirms",
+        verbose_name="确认人",
+    )
+    confirmed_at = models.DateTimeField("确认时间", null=True, blank=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_op_score"
+        verbose_name = "实操考核成绩"
+        verbose_name_plural = "实操考核成绩"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["batch", "sfzhm", "km_code", "category", "attempt"],
+                name="uniq_op_score_person",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["yyyy", "djc", "km_code"], name="idx_op_score_km"),
+            models.Index(fields=["state"], name="idx_op_score_state"),
+            models.Index(fields=["dwid"], name="idx_op_score_dw"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.kmm}{self.category} {self.get_attempt_display()}"
+
+    @property
+    def passed(self) -> bool:
+        return self.result in self.PASS_RESULTS
+
+
+class OpPublicity(models.Model):
+    """实操考核结果公示（一批 = 一个批次 × 一个科目 × 一个承诺类别）。
+
+    与承诺人员公示同口径：只有「未公示 → 公示期 → 已公示」三个状态位，
+    公示天数不做时间卡点，「开始公示」「公示确认」都由工作人员人工点。
+    """
+
+    STATE_NONE = "none"
+    STATE_PERIOD = "period"
+    STATE_PUBLISHED = "published"
+    STATE_CHOICES = [
+        (STATE_NONE, "未公示"),
+        (STATE_PERIOD, "公示期"),
+        (STATE_PUBLISHED, "已公示"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch_no = models.CharField("公示批次号", max_length=64, unique=True)
+    batch = models.ForeignKey(
+        PxbmBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="batch_id",
+        related_name="op_publicities",
+        verbose_name="报名批次",
+    )
+    yyyy = models.CharField("年度", max_length=4, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="")
+    state = models.CharField(
+        "公示状态", max_length=16, choices=STATE_CHOICES, default=STATE_NONE
+    )
+    score_count = models.PositiveIntegerField("考核人数", default=0)
+    pass_count = models.PositiveIntegerField("通过人数", default=0)
+    fail_count = models.PositiveIntegerField("未通过人数", default=0)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    generated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="generated_by_id",
+        related_name="enroll_op_publicities",
+        verbose_name="生成人",
+    )
+    generated_at = models.DateTimeField("生成时间", auto_now_add=True)
+    started_at = models.DateTimeField("开始公示时间", null=True, blank=True)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="confirmed_by_id",
+        related_name="enroll_op_publicity_confirms",
+        verbose_name="公示确认人",
+    )
+    confirmed_at = models.DateTimeField("公示确认时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_op_publicity"
+        verbose_name = "实操结果公示"
+        verbose_name_plural = "实操结果公示"
+        indexes = [
+            models.Index(fields=["yyyy", "djc", "km_code", "category"], name="idx_op_pub_km"),
+            models.Index(fields=["state"], name="idx_op_pub_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.batch_no} {self.get_state_display()}"
+
+
+class OpRecallItem(models.Model):
+    """待撤证清单：实操公示确认时按 科目 × 类别 生成，由省协会逐项执行撤证。
+
+    - `pending` 待撤证：该人有有效证书科目；
+    - `revoked` 已撤证：已调用撤证服务（按类别撤销，同证书同类别其余项一起落定）；
+    - `skipped` 无需撤证：没有证书 / 该科目未发证 / 科目已撤过。
+    """
+
+    STATE_PENDING = "pending"
+    STATE_REVOKED = "revoked"
+    STATE_SKIPPED = "skipped"
+    STATE_CHOICES = [
+        (STATE_PENDING, "待撤证"),
+        (STATE_REVOKED, "已撤证"),
+        (STATE_SKIPPED, "无需撤证"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    publicity = models.ForeignKey(
+        OpPublicity,
+        on_delete=models.CASCADE,
+        db_column="publicity_id",
+        related_name="recall_items",
+        verbose_name="结果公示",
+    )
+    score = models.ForeignKey(
+        OpScore,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="score_id",
+        related_name="recall_items",
+        verbose_name="实操成绩",
+    )
+    certificate = models.ForeignKey(
+        "Certificate",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="certificate_id",
+        related_name="op_recall_items",
+        verbose_name="证书",
+    )
+    subject = models.ForeignKey(
+        "CertificateSubject",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="subject_id",
+        related_name="op_recall_items",
+        verbose_name="证书科目",
+    )
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="A")
+    attempt = models.CharField(
+        "考核轮次", max_length=8, choices=OpScore.ATTEMPT_CHOICES, default=OpScore.ATTEMPT_FIRST
+    )
+    result = models.CharField(
+        "考核结果", max_length=16, choices=OpScore.RESULT_CHOICES, default=OpScore.RESULT_FAIL
+    )
+    state = models.CharField(
+        "处理状态", max_length=16, choices=STATE_CHOICES, default=STATE_PENDING
+    )
+    reason = models.CharField("处理说明", max_length=200, blank=True, default="")
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="revoked_by_id",
+        related_name="enroll_op_recalls",
+        verbose_name="撤证人",
+    )
+    revoked_at = models.DateTimeField("撤证时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_op_recall"
+        verbose_name = "实操待撤证清单"
+        verbose_name_plural = "实操待撤证清单"
+        constraints = [
+            models.UniqueConstraint(fields=["publicity", "score"], name="uniq_op_recall_score")
+        ]
+        indexes = [models.Index(fields=["state"], name="idx_op_recall_state")]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.kmm}{self.category} {self.get_state_display()}"
 
 
 # ---------------------------------------------------------------------------

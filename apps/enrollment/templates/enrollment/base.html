@@ -81,11 +81,16 @@
       <a href="{% url 'enrollment:exam-list' %}">考试计划</a>
       <a href="{% url 'enrollment:promise-review-list' %}">承诺审批</a>
       <a href="{% url 'enrollment:publicity-list' %}">公示管理</a>
+      <a href="{% url 'enrollment:op-review' %}">实操确认</a>
+      <a href="{% url 'enrollment:op-publicities' %}">实操公示</a>
+      <a href="{% url 'enrollment:op-recalls' %}">待撤证</a>
       <a href="{% url 'enrollment:cert-list' %}">证书台账</a>
     {% else %}
       <a href="{% url 'enrollment:my-list' %}">我的报名</a>
       <a href="{% url 'enrollment:create' %}">新建报名</a>
       <a href="{% url 'enrollment:promise-list' %}">实操承诺</a>
+      <a href="{% url 'enrollment:op-scores' %}">实操成绩</a>
+      <a href="{% url 'enrollment:op-retakes' %}">待补考</a>
     {% endif %}
     <span class="muted" style="color:#cbd5e1">{{ user.username }}</span>
   </div>

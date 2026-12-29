@@ -1,0 +1,95 @@
+{% extends "enrollment/base.html" %}
+{% block title %}实操成绩确认{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">实操成绩确认台</h2>
+      <div class="muted">机构录入的成绩需协会在这里确认，确认后才能生成结果公示；确认后机构不能再改。</div>
+    </div>
+    <div class="row-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:op-publicities' %}">结果公示</a>
+      <a class="btn btn-ghost" href="{% url 'enrollment:op-retakes' %}">待补考</a>
+    </div>
+  </div>
+
+  <form class="inline-form" method="get" style="margin-top:12px">
+    <div class="field" style="min-width:200px">
+      <label>报名批次</label>
+      <select name="batch_id">
+        {% for batch in batches %}
+        <option value="{{ batch.id }}" {% if batch.id == batch_id %}selected{% endif %}>{{ batch.yyyy }} 年第 {{ batch.djc }} 次</option>
+        {% empty %}
+        <option value="">还没有报名批次</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-ghost" type="submit">筛选</button>
+  </form>
+
+  <form class="inline-form" method="post" action="{% url 'enrollment:op-review' %}" style="margin-top:8px">
+    {% csrf_token %}
+    <input type="hidden" name="batch_id" value="{{ batch_id }}">
+    <div class="field" style="min-width:150px">
+      <label>科目代码（可空=全部）</label>
+      <input name="km_code" maxlength="2" placeholder="例：01">
+    </div>
+    <div class="field" style="min-width:150px">
+      <label>承诺类别（可空=全部）</label>
+      <select name="category">
+        <option value="">全部类别</option>
+        {% for value, label in categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">确认所选成绩</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>待确认成绩</h2>
+  <table>
+    <thead><tr><th>录入时间</th><th>单位</th><th>姓名</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>分数</th><th>考核日期</th><th>备注</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.recorded_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ row.dwm }}</td>
+        <td>{{ row.xm }}</td>
+        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
+        <td>{{ row.category }}</td>
+        <td>{{ row.get_attempt_display }}</td>
+        <td>{{ row.get_result_display }}</td>
+        <td>{{ row.score|default:"—" }}</td>
+        <td>{{ row.exam_date|date:"Y-m-d"|default:"—" }}</td>
+        <td>{{ row.note|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="10" class="muted">该批次没有待确认的实操成绩。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>最近已确认</h2>
+  <table>
+    <thead><tr><th>确认时间</th><th>确认人</th><th>姓名</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th></tr></thead>
+    <tbody>
+      {% for row in confirmed_rows %}
+      <tr>
+        <td>{{ row.confirmed_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ row.confirmed_by.username|default:"—" }}</td>
+        <td>{{ row.xm }}</td>
+        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
+        <td>{{ row.category }}</td>
+        <td>{{ row.get_attempt_display }}</td>
+        <td>{{ row.get_result_display }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="muted">还没有确认过的成绩。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="muted" style="margin-top:10px">确认动作会把报名单阶段推进到「实操已考核」，并写一条审计（动作：实操成绩确认）。</div>
+</div>
+{% endblock %}

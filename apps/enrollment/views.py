@@ -39,6 +39,9 @@ from .models import (
     ExamPlan,
     KsglKscjPxz,
     Material,
+    OpPublicity,
+    OpRecallItem,
+    OpScore,
     PromiseApplication,
     PromisePublicity,
     PxbmBatch,
@@ -1127,6 +1130,293 @@ def cert_revoke(request, hgz_no: str):
         names = "、".join(f"{subject.kmm}{subject.category}" for subject in subjects)
         messages.success(request, f"已撤证并删除证书 PDF：{names}")
     return redirect("enrollment:cert-detail", hgz_no=cert.hgz_no)
+
+
+# ---------------------------------------------------------------------------
+# 实操考核与结果公示（M6）
+# ---------------------------------------------------------------------------
+def _org_application_for_op(request, application_id: str) -> Application:
+    """机构侧取报名单：只能给自己单位的人录实操成绩。"""
+    unit = services.require_unit(request.user)
+    application = get_object_or_404(
+        Application.objects.select_related("pxbm", "batch"), pk=application_id or ""
+    )
+    if (application.pxbm.dwid or "") != unit.dwid:
+        raise Http404("报名不存在")
+    return application
+
+
+def _parse_date(raw: str):
+    from django.utils.dateparse import parse_date
+
+    return parse_date((raw or "").strip()) if (raw or "").strip() else None
+
+
+@login_required
+def op_scores(request):
+    """机构侧：本单位已审核通过人员的实操成绩录入台。"""
+    unit = services.require_unit(request.user)
+    batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
+
+    if request.method == "POST":
+        application = _org_application_for_op(request, request.POST.get("application_id"))
+        try:
+            services.record_op_score(
+                actor=request.user,
+                application=application,
+                category=request.POST.get("category", ""),
+                attempt=request.POST.get("attempt", ""),
+                result=request.POST.get("result", ""),
+                exam_date=_parse_date(request.POST.get("exam_date", "")),
+                score=request.POST.get("score", ""),
+                exam_place=request.POST.get("exam_place", ""),
+                note=request.POST.get("note", ""),
+                ip=_ip(request),
+            )
+        except ValidationError as exc:
+            messages.error(request, "；".join(exc.messages))
+        else:
+            messages.success(request, f"{application.pxbm.xm} 的实操成绩已保存（待协会确认）")
+        return redirect("enrollment:op-scores")
+
+    batch_id = (request.GET.get("batch_id") or (batches[0].id if batches else "")).strip()
+    applications = (
+        Application.objects.filter(state=Application.STATE_APPROVED, pxbm__dwid=unit.dwid)
+        .select_related("pxbm", "batch")
+        .order_by("pxbm__km_code", "pxbm__xm")
+    )
+    if batch_id:
+        applications = applications.filter(batch_id=batch_id)
+    apps = list(applications[:300])
+
+    score_map: dict[tuple[str, str, str, str], OpScore] = {}
+    for score in OpScore.objects.filter(dwid=unit.dwid).order_by("recorded_at"):
+        score_map[(score.sfzhm.upper(), score.km_code, score.category, score.attempt)] = score
+
+    rows = []
+    for application in apps:
+        pxbm = application.pxbm
+        category = services.default_op_category(application)
+        key = (pxbm.sfzhm.upper(), pxbm.km_code or "", category, "")
+        rows.append(
+            {
+                "app": application,
+                "category": category,
+                "first": score_map.get((pxbm.sfzhm.upper(), pxbm.km_code or "", category, OpScore.ATTEMPT_FIRST)),
+                "retake": score_map.get((pxbm.sfzhm.upper(), pxbm.km_code or "", category, OpScore.ATTEMPT_RETAKE)),
+                "other": [
+                    value
+                    for k, value in score_map.items()
+                    if k[0] == key[0] and k[1] == key[1] and k[2] != category
+                ],
+            }
+        )
+
+    return render(
+        request,
+        "enrollment/op_scores.html",
+        {
+            "unit": unit,
+            "batches": batches,
+            "batch_id": batch_id,
+            "rows": rows,
+            "recent": OpScore.objects.filter(dwid=unit.dwid).select_related("application").order_by("-recorded_at")[:50],
+            "categories": [(value, f"{value} 类") for value in sorted(services.OP_CATEGORIES)],
+            "attempts": OpScore.ATTEMPT_CHOICES,
+            "results": OpScore.RESULT_CHOICES,
+            "association": False,
+        },
+    )
+
+
+@login_required
+def op_retakes(request):
+    """实操待补考清单：机构只看本单位，协会看全部。"""
+    association = services.is_association(request.user)
+    dwid = "" if association else services.require_unit(request.user).dwid
+    rows = services.op_retake_rows(dwid=dwid)
+    return render(
+        request,
+        "enrollment/op_retakes.html",
+        {"rows": rows, "association": association},
+    )
+
+
+@login_required
+def op_review(request):
+    """协会侧：实操成绩确认台（按批次/科目/类别批量确认）。"""
+    _association_only(request)
+    batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
+    batch_id = (
+        request.POST.get("batch_id") if request.method == "POST" else request.GET.get("batch_id")
+    ) or (batches[0].id if batches else "")
+    batch_id = batch_id.strip()
+
+    if request.method == "POST":
+        batch = get_object_or_404(PxbmBatch, pk=batch_id)
+        try:
+            scores = services.confirm_op_scores(
+                actor=request.user,
+                batch=batch,
+                km_code=(request.POST.get("km_code") or "").strip(),
+                category=(request.POST.get("category") or "").strip(),
+                ip=_ip(request),
+            )
+        except ValidationError as exc:
+            messages.error(request, "；".join(exc.messages))
+        else:
+            messages.success(request, f"已确认 {len(scores)} 条实操成绩，可生成结果公示")
+        return redirect(f"{reverse('enrollment:op-review')}?batch_id={batch_id}")
+
+    recorded = OpScore.objects.filter(state=OpScore.STATE_RECORDED)
+    confirmed = OpScore.objects.filter(state=OpScore.STATE_CONFIRMED)
+    if batch_id:
+        recorded = recorded.filter(batch_id=batch_id)
+        confirmed = confirmed.filter(batch_id=batch_id)
+    return render(
+        request,
+        "enrollment/op_review.html",
+        {
+            "batches": batches,
+            "batch_id": batch_id,
+            "rows": recorded.order_by("km_code", "category", "xm")[:300],
+            "confirmed_rows": confirmed.order_by("-confirmed_at", "km_code")[:50],
+            "categories": [(value, f"{value} 类") for value in sorted(services.OP_CATEGORIES)],
+            "association": True,
+        },
+    )
+
+
+@login_required
+def op_publicities(request):
+    """协会侧：实操结果公示台账（生成 + 列表）。"""
+    _association_only(request)
+    if request.method == "POST":
+        batch = get_object_or_404(PxbmBatch, pk=request.POST.get("batch_id") or "")
+        try:
+            created = services.generate_op_publicity(
+                actor=request.user, batch=batch, note=request.POST.get("note", ""), ip=_ip(request)
+            )
+        except ValidationError as exc:
+            messages.error(request, "；".join(exc.messages))
+        else:
+            numbers = "、".join(item.batch_no for item in created)
+            messages.success(request, f"已生成 {len(created)} 份实操结果公示：{numbers}")
+        return redirect("enrollment:op-publicities")
+
+    return render(
+        request,
+        "enrollment/op_publicities.html",
+        {
+            "batches": PxbmBatch.objects.order_by("-yyyy", "-djc")[:20],
+            "rows": OpPublicity.objects.select_related("batch").order_by("-generated_at")[:200],
+            "states": OpPublicity.STATE_CHOICES,
+            "pending_recall": OpRecallItem.objects.filter(
+                state=OpRecallItem.STATE_PENDING
+            ).count(),
+            "association": True,
+        },
+    )
+
+
+@login_required
+def op_publicity_detail(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(OpPublicity.objects.select_related("batch"), pk=pk)
+    return render(
+        request,
+        "enrollment/op_publicity_detail.html",
+        {
+            "publicity": publicity,
+            "scores": publicity.scores.order_by("result", "xm"),
+            "recall_items": publicity.recall_items.order_by("state", "xm"),
+            "audits": AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_OP_PUBLICITY, object_id=publicity.id
+            ).order_by("-created_at")[:30],
+            "association": True,
+        },
+    )
+
+
+@login_required
+@require_POST
+def op_publicity_start(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(OpPublicity, pk=pk)
+    try:
+        services.start_op_publicity(publicity, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "已进入公示期（系统不卡天数，公示确认由工作人员人工点击）")
+    return redirect("enrollment:op-publicity-detail", pk=publicity.id)
+
+
+@login_required
+@require_POST
+def op_publicity_confirm(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(OpPublicity, pk=pk)
+    try:
+        services.confirm_op_publicity(
+            publicity,
+            actor=request.user,
+            basis=request.POST.get("basis", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        pending = publicity.recall_items.filter(state=OpRecallItem.STATE_PENDING).count()
+        messages.success(
+            request,
+            f"公示已确认：证书科目实操结论已写入，生成待撤证清单 {pending} 条，未通过科目进入「实操待补考」",
+        )
+    return redirect("enrollment:op-publicity-detail", pk=publicity.id)
+
+
+@login_required
+def op_recalls(request):
+    """协会侧：待撤证清单（省协会执行撤证）。"""
+    _association_only(request)
+    state = (request.GET.get("state") or "").strip()
+    queryset = OpRecallItem.objects.select_related("certificate", "publicity").order_by(
+        "state", "km_code", "xm"
+    )
+    if state:
+        queryset = queryset.filter(state=state)
+    return render(
+        request,
+        "enrollment/op_recalls.html",
+        {
+            "rows": queryset[:300],
+            "state": state,
+            "states": OpRecallItem.STATE_CHOICES,
+            "pending": OpRecallItem.objects.filter(state=OpRecallItem.STATE_PENDING).count(),
+            "can_revoke": services.is_province_association(request.user),
+            "association": True,
+        },
+    )
+
+
+@login_required
+@require_POST
+def op_recall_execute(request, pk: str):
+    """按清单执行撤证：限省协会角色，复用按类别撤证服务。"""
+    if not services.is_province_association(request.user):
+        raise PermissionDenied("只有省协会角色可以撤证")
+    item = get_object_or_404(
+        OpRecallItem.objects.select_related("certificate", "publicity"), pk=pk
+    )
+    try:
+        services.execute_op_recall(
+            item, actor=request.user, reason=request.POST.get("reason", ""), ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, f"已按清单撤证：{item.xm} {item.kmm}{item.category}")
+    return redirect("enrollment:op-recalls")
 
 
 def cert_pdf_file(request, sfzhm: str):

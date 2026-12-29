@@ -15,6 +15,7 @@ from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth.models import Group, User
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
@@ -33,6 +34,9 @@ from .models import (
     KsglKscjPxz,
     KsglKscc,
     Material,
+    OpPublicity,
+    OpRecallItem,
+    OpScore,
     PromiseApplication,
     PromisePerson,
     PromisePublicity,
@@ -1364,3 +1368,359 @@ class CertificateTests(TestCase):
         self.assertContains(resp, "请选择要撤证的专业类别")
         cert.subjects.first().refresh_from_db()
         self.assertEqual(cert.subjects.first().state, CertificateSubject.STATE_ISSUED)
+
+
+class OpAssessmentTests(TestCase):
+    """M6：实操考核录入 → 协会确认 → 结果公示 → 待撤证清单 → 撤证。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.batch = PxbmBatch.objects.create(id="batch-op", yyyy="2026", djc="04")
+        cls.org_user = User.objects.create_user("org-op", password="pw-org")
+        UnitAccount.objects.create(
+            user=cls.org_user, dwid="dw-op", dwm="实操甲机构", area_code="01", area_name="杭州"
+        )
+        cls.org2_user = User.objects.create_user("org-op2", password="pw-org2")
+        UnitAccount.objects.create(
+            user=cls.org2_user, dwid="dw-op2", dwm="实操乙机构", area_code="02", area_name="宁波"
+        )
+        cls.assoc = User.objects.create_user("assoc-op", password="pw-assoc", is_staff=True)
+        cls.province = User.objects.create_user("prov-op", password="pw-prov")
+        group, _ = Group.objects.get_or_create(name="省协会")
+        cls.province.groups.add(group)
+
+    def setUp(self):
+        self.media = tempfile.mkdtemp()
+        self.override = override_settings(
+            MEDIA_ROOT=self.media,
+            CERT_PDF_STORAGE="local",
+            CERT_PDF_CONVERTER="apps.enrollment.cert_pdf.placeholder_convert",
+        )
+        self.override.enable()
+        self.client.force_login(self.assoc)
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+
+    # -- helpers ---------------------------------------------------------
+    def _approved(self, name="张三", sfzhm=ID_MALE_1980, km_code="01", kmm="材料检测", dwid="dw-op"):
+        pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            mid=self.batch.id,
+            yyyy="2026",
+            djc="04",
+            u_id=new_id(),
+            xm=name,
+            xb="男",
+            sfzhm=sfzhm,
+            km_code=km_code,
+            kmm=kmm,
+            dwid=dwid,
+            dwm="实操甲机构" if dwid == "dw-op" else "实操乙机构",
+            area_code="01",
+            area_name="杭州",
+            zt=PxbmRegistration.ZT_APPROVED,
+        )
+        return Application.objects.create(
+            pxbm=pxbm, batch=self.batch, state=Application.STATE_APPROVED
+        )
+
+    def _record(self, application, *, result="pass", attempt=OpScore.ATTEMPT_FIRST, category="A"):
+        return services.record_op_score(
+            actor=self.org_user,
+            application=application,
+            category=category,
+            attempt=attempt,
+            result=result,
+            ip="127.0.0.1",
+        )
+
+    def _confirmed(self, application, *, result="pass", attempt=OpScore.ATTEMPT_FIRST, category="A"):
+        self._record(application, result=result, attempt=attempt, category=category)
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        return OpScore.objects.get(sfzhm=application.pxbm.sfzhm, category=category, attempt=attempt)
+
+    def _published(self, *, actor=None):
+        created = services.generate_op_publicity(actor=actor or self.assoc, batch=self.batch)
+        for publicity in created:
+            services.start_op_publicity(publicity, actor=actor or self.assoc)
+            services.confirm_op_publicity(publicity, actor=actor or self.assoc, basis="公示 7 天无异议")
+        return created
+
+    def _issued_cert(self, sfzhm, *, xm="张三", km_code="01", kmm="材料检测", category="A"):
+        cert = Certificate.objects.create(
+            xm=xm, sfzhm=sfzhm, dwid="dw-op", dwm="实操甲机构", hgz_no=f"浙质检9{sfzhm[-4:]}"
+        )
+        subject = CertificateSubject.objects.create(
+            certificate=cert,
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=CertificateSubject.STATE_ISSUED,
+        )
+        return cert, subject
+
+    # -- 录入 ------------------------------------------------------------
+    def test_six_results_map_to_legacy_op_zt(self):
+        expectations = {
+            OpScore.RESULT_PASS: "1",
+            OpScore.RESULT_FAIL: "2",
+            OpScore.RESULT_ABSENT: "0",
+            OpScore.RESULT_CHEAT: "0",
+            OpScore.RESULT_QUIT: "0",
+            OpScore.RESULT_ATTEND: "0",
+        }
+        for index, (result, op_zt) in enumerate(expectations.items()):
+            sfzhm = f"3301011980010112{30 + index:02d}"
+            application = self._approved(name=f"测试{index}", sfzhm=sfzhm)
+            self._record(application, result=result)
+            application.pxbm.refresh_from_db()
+            self.assertEqual(application.pxbm.op_zt, op_zt, result)
+            self.assertTrue(
+                AuditLog.objects.filter(
+                    action=AuditLog.ACTION_OP_SCORE_RECORD,
+                    object_type=AuditLog.OBJECT_OP_SCORE,
+                ).exists()
+            )
+        self.assertEqual(OpScore.objects.count(), 6)
+
+    def test_record_is_upsert_before_confirm(self):
+        application = self._approved()
+        first = self._record(application, result="fail")
+        again = self._record(application, result="pass")
+        self.assertEqual(first.id, again.id)
+        self.assertEqual(OpScore.objects.count(), 1)
+        again.refresh_from_db()
+        self.assertEqual(again.result, OpScore.RESULT_PASS)
+        self.assertEqual(again.state, OpScore.STATE_RECORDED)
+
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        with self.assertRaises(ValidationError):
+            self._record(application, result="fail")
+
+    def test_record_rejects_other_unit_and_unapproved(self):
+        application = self._approved(sfzhm="330101198203041234")
+        with self.assertRaises(PermissionDenied):
+            services.record_op_score(
+                actor=self.org2_user,
+                application=application,
+                category="A",
+                attempt=OpScore.ATTEMPT_FIRST,
+                result="pass",
+            )
+
+        draft = Application.objects.create(
+            pxbm=PxbmRegistration.objects.create(
+                id=new_id(),
+                mid=self.batch.id,
+                yyyy="2026",
+                djc="04",
+                xm="李四",
+                sfzhm="330101199001011230",
+                km_code="01",
+                kmm="材料检测",
+                dwid="dw-op",
+            ),
+            batch=self.batch,
+            state=Application.STATE_DRAFT,
+        )
+        with self.assertRaises(ValidationError):
+            self._record(draft)
+
+    def test_record_rejects_bad_result_and_category(self):
+        application = self._approved(sfzhm="330101198501011234")
+        with self.assertRaises(ValidationError):
+            self._record(application, result="unknown")
+        with self.assertRaises(ValidationError):
+            self._record(application, category="C")
+
+    def test_first_and_retake_are_separate_rows(self):
+        application = self._approved(sfzhm="330101198601011234")
+        self._record(application, result="fail", attempt=OpScore.ATTEMPT_FIRST)
+        self._record(application, result="pass", attempt=OpScore.ATTEMPT_RETAKE)
+        self.assertEqual(OpScore.objects.filter(sfzhm="330101198601011234").count(), 2)
+
+    # -- 协会确认 --------------------------------------------------------
+    def test_confirm_advances_stage_and_audits(self):
+        application = self._approved(sfzhm="330101198701011234")
+        self._record(application)
+        scores = services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self.assertEqual(len(scores), 1)
+        scores[0].refresh_from_db()
+        self.assertEqual(scores[0].state, OpScore.STATE_CONFIRMED)
+        self.assertEqual(scores[0].confirmed_by, self.assoc)
+        application.refresh_from_db()
+        self.assertEqual(application.stage, Application.STAGE_PRACTICAL)
+        self.assertTrue(
+            AuditLog.objects.filter(action=AuditLog.ACTION_OP_SCORE_CONFIRM).exists()
+        )
+        # 没有待确认的成绩时不能再点
+        with self.assertRaises(ValidationError):
+            services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+
+    def test_publicity_requires_confirmed_scores(self):
+        application = self._approved(sfzhm="330101198801011234")
+        self._record(application)  # 只录入、未确认
+        with self.assertRaises(ValidationError):
+            services.generate_op_publicity(actor=self.assoc, batch=self.batch)
+
+    # -- 公示三态 --------------------------------------------------------
+    def test_publicity_state_machine(self):
+        application = self._approved(sfzhm="330101198901011234")
+        self._confirmed(application)
+        publicity = services.generate_op_publicity(actor=self.assoc, batch=self.batch)[0]
+        self.assertEqual(publicity.state, OpPublicity.STATE_NONE)
+        self.assertEqual(publicity.score_count, 1)
+        self.assertEqual(publicity.pass_count, 1)
+        self.assertEqual(publicity.fail_count, 0)
+        self.assertRegex(publicity.batch_no, r"^SJ202604-01A-01$")
+
+        with self.assertRaises(ValidationError):
+            services.confirm_op_publicity(publicity, actor=self.assoc)
+
+        services.start_op_publicity(publicity, actor=self.assoc)
+        publicity.refresh_from_db()
+        self.assertEqual(publicity.state, OpPublicity.STATE_PERIOD)
+
+        services.confirm_op_publicity(publicity, actor=self.assoc, basis="无异议")
+        publicity.refresh_from_db()
+        self.assertEqual(publicity.state, OpPublicity.STATE_PUBLISHED)
+        self.assertEqual(publicity.confirmed_by, self.assoc)
+        self.assertEqual(OpRecallItem.objects.filter(publicity=publicity).count(), 0)
+
+        with self.assertRaises(ValidationError):
+            services.start_op_publicity(publicity, actor=self.assoc)
+
+    # -- 公示确认：证书科目 + 待撤证 + 待补考 ---------------------------
+    def test_confirm_builds_recall_items_and_retakes(self):
+        bad = self._approved(name="王一", sfzhm="330101199001011230")
+        good = self._approved(name="李二", sfzhm="330101199001011242")
+        cert, subject = self._issued_cert(bad.pxbm.sfzhm, xm="王一")
+        cert2, subject2 = self._issued_cert(good.pxbm.sfzhm, xm="李二")
+
+        self._record(bad, result="fail")
+        self._record(good, result="pass")
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        publicity = self._published()[0]
+
+        subject.refresh_from_db()
+        subject2.refresh_from_db()
+        self.assertEqual(subject.practical_result, "未通过")
+        self.assertEqual(subject2.practical_result, "通过")
+
+        item = OpRecallItem.objects.get(score__sfzhm=bad.pxbm.sfzhm)
+        self.assertEqual(item.state, OpRecallItem.STATE_PENDING)
+        self.assertEqual(item.certificate, cert)
+        self.assertEqual(item.category, "A")
+
+        retakes = services.op_retake_rows()
+        self.assertEqual([row.sfzhm for row in retakes], [bad.pxbm.sfzhm])
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_OP_PUBLICITY_CONFIRM, object_id=publicity.id
+            ).exists()
+        )
+
+    def test_recall_item_skipped_without_certificate(self):
+        application = self._approved(name="无证者", sfzhm="330101199201011230")
+        self._record(application, result="absent")
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self._published()
+        item = OpRecallItem.objects.get(score__sfzhm="330101199201011230")
+        self.assertEqual(item.state, OpRecallItem.STATE_SKIPPED)
+        self.assertIn("没有有效证书科目", item.reason)
+
+    def test_retake_disappears_after_pass(self):
+        application = self._approved(name="补考者", sfzhm="330101199301011230")
+        self._record(application, result="fail", attempt=OpScore.ATTEMPT_FIRST)
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self.assertEqual(len(services.op_retake_rows()), 1)
+        self._record(application, result="pass", attempt=OpScore.ATTEMPT_RETAKE)
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self.assertEqual(services.op_retake_rows(), [])
+
+    # -- 清单撤证（复用 revoke_subjects） --------------------------------
+    def test_recall_execute_revokes_and_records_change(self):
+        application = self._approved(name="撤证者", sfzhm="330101199401011230")
+        cert, subject = self._issued_cert(application.pxbm.sfzhm, xm="撤证者")
+        self._record(application, result="fail")
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self._published()
+        item = OpRecallItem.objects.get(score__sfzhm=application.pxbm.sfzhm)
+        self.assertEqual(item.state, OpRecallItem.STATE_PENDING)
+
+        self.client.force_login(self.province)
+        resp = self.client.post(
+            reverse("enrollment:op-recall-execute", args=[item.id]),
+            {"reason": "实操不合格"},
+            follow=True,
+        )
+        self.assertContains(resp, "已按清单撤证")
+
+        item.refresh_from_db()
+        subject.refresh_from_db()
+        cert.refresh_from_db()
+        self.assertEqual(item.state, OpRecallItem.STATE_REVOKED)
+        self.assertEqual(subject.state, CertificateSubject.STATE_REVOKED)
+        self.assertEqual(cert.state, Certificate.STATE_REVOKED)
+        change = CertificateChange.objects.filter(
+            certificate=cert, change_type=CertificateChange.TYPE_RECALL
+        ).first()
+        self.assertIsNotNone(change)
+        self.assertIn("实操不合格", change.content)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_OP_RECALL, object_type=AuditLog.OBJECT_OP_RECALL
+            ).exists()
+        )
+
+        # 重复执行被拒
+        with self.assertRaises(ValidationError):
+            services.execute_op_recall(item, actor=self.province)
+
+    # -- 权限 ------------------------------------------------------------
+    def test_recall_execute_requires_province_role(self):
+        application = self._approved(name="省协", sfzhm="330101199501011230")
+        self._issued_cert(application.pxbm.sfzhm, xm="省协")
+        self._record(application, result="fail")
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+        self._published()
+        item = OpRecallItem.objects.get(score__sfzhm=application.pxbm.sfzhm)
+        resp = self.client.post(
+            reverse("enrollment:op-recall-execute", args=[item.id]), {"reason": "x"}
+        )
+        self.assertEqual(resp.status_code, 403)
+        item.refresh_from_db()
+        self.assertEqual(item.state, OpRecallItem.STATE_PENDING)
+
+    def test_org_cannot_open_op_review_or_recalls(self):
+        self.client.force_login(self.org_user)
+        for name in ("op-review", "op-publicities", "op-recalls"):
+            resp = self.client.get(reverse(f"enrollment:{name}"))
+            self.assertEqual(resp.status_code, 403, name)
+
+    def test_org_records_score_through_page(self):
+        application = self._approved(name="页面录入", sfzhm="330101199601011230")
+        self.client.force_login(self.org_user)
+        resp = self.client.get(reverse("enrollment:op-scores"))
+        self.assertContains(resp, "实操成绩录入")
+
+        resp = self.client.post(
+            reverse("enrollment:op-scores"),
+            {
+                "application_id": application.id,
+                "category": "A",
+                "attempt": OpScore.ATTEMPT_FIRST,
+                "result": OpScore.RESULT_PASS,
+                "exam_date": "2026-04-10",
+                "score": "88",
+                "note": "现场实操",
+            },
+            follow=True,
+        )
+        self.assertContains(resp, "实操成绩已保存")
+        score = OpScore.objects.get(sfzhm="330101199601011230")
+        self.assertEqual(score.result, OpScore.RESULT_PASS)
+        self.assertEqual(str(score.score), "88.00")
+        self.assertEqual(str(score.exam_date), "2026-04-10")
