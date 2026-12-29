@@ -50,10 +50,10 @@ METHOD_ARGS = {
     "getMansByPageIndex": {"userid": TEST_USER, "password": TEST_PASSWORD, "pageIndex": "1"},
 }
 
-# 已用真实数据回放、可做逐字比对的用例
-WIRED_CASES = {"G01", "G02", "G03", "G05", "G06", "G07", "G08", "G09", "G10"}
-# 缺口：老库未扫到「双撤证整段跳过」实例，G04 仍是占位
-PENDING_CASES = {"G04"}
+# 已用真实数据回放、可做逐字比对的用例（10/10）
+WIRED_CASES = {"G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10"}
+# 无缺口：G04 已用线上真实样本（三科目 A/B 全部撤证 → kms 整段不输出）替换占位
+PENDING_CASES: set[str] = set()
 
 AUTH_OVERRIDE = dict(COMPAT_SOAP_USER=TEST_USER, COMPAT_SOAP_PASSWORD_HASH=TEST_PASSWORD)
 
@@ -191,7 +191,7 @@ class SoapContractGoldenTest(SimpleTestCase):
                 ),
             ]
 
-        for case_id in ("G01", "G02", "G03", "G05", "G06", "G07"):
+        for case_id in ("G01", "G02", "G03", "G04", "G05", "G06", "G07"):
             run(case_id, *yida_stub(case_id))
         # G08：单位不存在
         run("G08", mock.patch.object(legacy_adapter, "list_mans_by_dwm", return_value=[]))
@@ -214,9 +214,9 @@ class SoapContractGoldenTest(SimpleTestCase):
         run("G10", mock.patch.object(legacy_adapter, "get_mans_by_page_index", return_value=page))
 
     def test_pending_cases_documented(self):
-        """G04 缺口显式记录：老库未扫到「双撤证」实例，不能拿占位数据假绿。"""
-        self.assertEqual(PENDING_CASES, {"G04"})
-        self.skipTest("G04（双撤证整段跳过）在线上 3 万余条合格证中未扫到实例，保留占位")
+        """10 组全部可逐字比对，没有占位缺口。"""
+        self.assertEqual(WIRED_CASES, {case["case_id"] for case in load_cases()})
+        self.assertEqual(PENDING_CASES, set())
 
     def test_man_pxz_rejects_bad_credentials(self):
         """口令只从环境变量注入：未配置/不匹配时按老口径返回「用户名或密码错误」。"""

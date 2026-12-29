@@ -197,8 +197,9 @@ Copy-Item .env.example .env
 
 - 老客户端口令固定 `userid` + 32 位 md5，新系统只从环境变量读（`COMPAT_SOAP_USER` / `COMPAT_SOAP_PASSWORD_HASH`），未配置一律按「用户名或密码错误」拒绝
 - 宜搭凭据（`COMPAT_YIDA_APP_KEY/SECRET/SYSTEM_TOKEN/APP_TYPE`）缺任意一项时该接口返回 200 + `服务暂不可用`，其余三个方法不受影响
-- golden 语料 `apps/compat/tests/golden/g01..g10`：G01/G02/G05/G06/G07/G09 为 2026-12-29 线上实采真实回包，**含真实姓名/身份证/手机号，未入库**（`.git/info/exclude` 屏蔽）
-- 逐字比对已打开 9 组（manPxz 用 golden 里的真实宜搭子表行回放数据源）；G04「双撤证整段跳过」在线上 31424 条合格证扫描 1–303 页未找到实例，保留占位并显式 skip
+- golden 语料 `apps/compat/tests/golden/g01..g10`：G01/G02/G04/G05/G06/G07/G09 为 2026-12-29 线上实采真实回包，**含真实姓名/身份证/手机号，未入库**（`.git/info/exclude` 屏蔽）
+- 逐字比对 10/10 全开（manPxz 用 golden 里的真实宜搭子表行回放数据源，不联网）；G04 是「三科目 A/B 全部已撤证 → `kms` 整段不输出且仍 `code=ok`」
+- 撤证口径：落在 8D65 科目子表 `tableField_lolhb68u` 的 A 类 `selectField_lzqrty1n` / B 类 `selectField_lzqrty1o`，主表状态字段没有「已撤证」；老服务 `views.py` 只读 8D65（L71/L213/L263/L292）与报名信息表单，不读 D943 科目表
 - 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒；宜搭查询同样按身份证做 300 秒缓存
 
 ## 迁移红线（重要）
