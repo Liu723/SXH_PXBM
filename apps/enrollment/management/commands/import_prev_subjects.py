@@ -59,24 +59,32 @@ class Command(BaseCommand):
 
         if options["dry_run"]:
             mapped = 0
+            deprecated = 0
             skipped = 0
             for person in persons:
                 for major in legacy_major.split_majors(person["subjects"]):
                     names = legacy_major.normalize_major(major)
                     if names:
-                        mapped += 1  # 一条老科目一行，目标专业在报名时自选
+                        mapped += 1  # 一条培训证科目一行，目标科目在报名时自选
                         self.stdout.write(
                             f"  {person['sfzhm']} {person['xm']} {person['prev_cert_no']} "
                             f"{major} → 目标可选：{'、'.join(names)}"
                         )
+                    elif legacy_major.is_deprecated(major):
+                        deprecated += 1
+                        self.stdout.write(
+                            f"  {person['sfzhm']} {person['xm']} {major} → 新标准已取消，"
+                            "落库打标记、不进候选"
+                        )
                     else:
                         skipped += 1
                         self.stdout.write(
-                            f"  {person['sfzhm']} {person['xm']} {major} → （已取消 / 未识别，跳过）"
+                            f"  {person['sfzhm']} {person['xm']} {major} → （未识别，跳过）"
                         )
             self.stdout.write(
                 self.style.WARNING(
-                    f"[dry-run] 老培训证 {len(persons)} 条，可迁入老科目 {mapped} 行，跳过 {skipped} 个"
+                    f"[dry-run] 培训证 {len(persons)} 条，可迁入科目 {mapped} 行，"
+                    f"已取消 {deprecated} 个（落库打标记、不进候选），未识别 {skipped} 个"
                 )
             )
             return
@@ -84,8 +92,9 @@ class Command(BaseCommand):
         result = services.import_prev_subjects(persons)
         self.stdout.write(
             self.style.SUCCESS(
-                f"迁入完成：人数 {result['people']}，新增科目 {result['created']}，"
-                f"已存在 {result['existing']}，跳过 {result['skipped']}"
+                f"迁入完成：人数 {result['people']}，新增科目 {result['created']}"
+                f"（其中已取消 {result['deprecated']}），已存在 {result['existing']}，"
+                f"跳过 {result['skipped']}"
             )
         )
         for error in result["errors"][:10]:

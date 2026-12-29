@@ -2032,7 +2032,8 @@ class EduRenewalTests(TestCase):
             kmm=kmm,
             legacy_major=legacy_major,
             prev_cert_no=hgz_no,
-            category="A",
+            category="",
+            kind=CertificateSubject.KIND_PREV,
             state=CertificateSubject.STATE_ISSUED,
             issued_at=timezone.now(),
         )
@@ -2317,24 +2318,27 @@ class EduSubjectGranularityTests(TestCase):
         )
         return cert
 
-    def _legacy(self, cert, legacy_major, kmm, *, prev_cert_no=None):
+    def _legacy(self, cert, legacy_major, kmm, *, prev_cert_no=None, deprecated=False):
         return CertificateSubject.objects.create(
             certificate=cert,
             km_code="",
             kmm=kmm,
             legacy_major=legacy_major,
             prev_cert_no=prev_cert_no or cert.hgz_no,
-            category="A",
+            category="",
+            kind=CertificateSubject.KIND_PREV,
+            deprecated=deprecated,
             state=CertificateSubject.STATE_ISSUED,
             issued_at=timezone.now(),
         )
 
-    def _current(self, cert, kmm):
+    def _current(self, cert, kmm, category="A"):
         return CertificateSubject.objects.create(
             certificate=cert,
             km_code="",
             kmm=kmm,
-            category="A",
+            category=category,
+            kind=CertificateSubject.KIND_CERT,
             state=CertificateSubject.STATE_ISSUED,
             issued_at=timezone.now(),
         )
@@ -2468,10 +2472,13 @@ class EduSubjectGranularityTests(TestCase):
     def test_multi_or_targets_are_self_selected(self):
         self.assertEqual(
             self._mapped_subjects("见证取样检测（通用）"),
-            ["建筑材料及构配件", "市政工程材料", "道路工程"],
+            ["建筑材料及构配件", "道路工程", "市政工程材料"],
         )
-        self.assertEqual(self._mapped_subjects("钢结构检测"), ["钢结构"])  # name_variant
-        self.assertEqual(self._mapped_subjects("建筑智能化系统工程质量检测"), [])  # deprecated
+        # 早期换证遗留写法多一个「检测」：按后缀容错比对，不新建重复行
+        self.assertEqual(self._mapped_subjects("建筑材料及构配件检测"), [])
+        self.assertTrue(legacy_major.same_major("建筑材料及构配件检测", "建筑材料及构配件"))
+        self.assertEqual(self._mapped_subjects("钢结构工程检测"), ["钢结构"])
+        self.assertEqual(self._mapped_subjects("建筑智能化系统工程质量检测"), [])  # 已取消
         self.assertTrue(legacy_major.is_deprecated("建筑智能化系统工程质量检测"))
 
         cert = self._person()
@@ -2479,13 +2486,13 @@ class EduSubjectGranularityTests(TestCase):
         self._photo()
         batch = self._batch()
 
-        # 一对多：候选按「老科目 × 目标专业」逐项列出，不自作主张展开
+        # 一对多：候选按「培训证科目 × 合格证科目」逐项列出，不自作主张展开
         self.assertEqual(
             self._candidate_targets(batch),
             [
                 (subject.id, "建筑材料及构配件"),
-                (subject.id, "市政工程材料"),
                 (subject.id, "道路工程"),
+                (subject.id, "市政工程材料"),
             ],
         )
 
@@ -2568,7 +2575,7 @@ class EduSubjectGranularityTests(TestCase):
         chain = services.conversion_chain(subject)
         self.assertEqual([row.id for row in chain["derived"]], [current[0].id])
         self.assertEqual(chain["converted"], {"市政工程材料"})
-        self.assertEqual(chain["targets"], ["建筑材料及构配件", "市政工程材料", "道路工程"])
+        self.assertEqual(chain["targets"], ["建筑材料及构配件", "道路工程", "市政工程材料"])
         subject.refresh_from_db()
         self.assertIsNotNone(subject.converted_at)
         self.assertEqual(subject.converted_batch_id, batch.id)
@@ -2599,22 +2606,81 @@ class EduSubjectGranularityTests(TestCase):
         ]
         first = services.import_prev_subjects(persons, actor=self.assoc)
         self.assertEqual(first["people"], 1)
-        self.assertEqual(first["created"], 1)  # 一条老科目一行，一对多不在这里展开
-        self.assertEqual(first["skipped"], 2)  # 已取消 1 条 + 缺身份证 1 条
+        # 05 已取消也落一行并打标记：通用 1 行 + 智能化 1 行
+        self.assertEqual(first["created"], 2)
+        self.assertEqual(first["deprecated"], 1)
+        self.assertEqual(first["skipped"], 1)  # 缺身份证 1 条
 
         cert = Certificate.objects.get(sfzhm=ID_MALE_1980)
         self.assertEqual(cert.hgz_no, "浙质检077001")
         rows = cert.subjects.filter(prev_cert_no="浙质检077001")
-        self.assertEqual(rows.count(), 1)
-        self.assertEqual(rows.first().legacy_major, "见证取样检测（通用）")
+        self.assertEqual(rows.count(), 2)
+        self.assertTrue(all(row.kind == CertificateSubject.KIND_PREV for row in rows))
+        self.assertTrue(all(row.category == "" for row in rows))  # 培训证科目没有 A/B 类
+        self.assertEqual(
+            set(rows.filter(deprecated=True).values_list("kmm", flat=True)),
+            {"建筑智能化系统工程质量检测"},
+        )
 
         again = services.import_prev_subjects(persons, actor=self.assoc)
         self.assertEqual(again["created"], 0)
-        self.assertEqual(again["existing"], 1)
+        self.assertEqual(again["existing"], 2)
 
-        # 已取消的科目不进候选名单；一对多的老科目按目标专业逐项列
+        # 已取消的科目不进候选名单；一对三的科目按合格证科目逐项列
         batch = self._batch()
         self.assertEqual(
             sorted(target for _, target in self._candidate_targets(batch)),
             ["市政工程材料", "建筑材料及构配件", "道路工程"],
         )
+
+    def test_d943_converted_rows_are_skipped(self):
+        """D943 识别口径：合格证编号 / 专业类别 / 证书编号 任一非空即为换证后行。"""
+        self.assertFalse(
+            services.is_d943_converted_row(
+                {"xm": "王一", "sfzhm": ID_MALE_1980, "subjects": "钢结构工程检测",
+                 "change_date": "2024-05-01", "hgz_no": "", "category": "", "cert_no": ""}
+            )
+        )
+        self.assertTrue(services.is_d943_converted_row({"hgz_no": "浙质检000001"}))
+        self.assertTrue(services.is_d943_converted_row({"category": "A"}))
+        self.assertTrue(services.is_d943_converted_row({"cert_no": "浙质检000002"}))
+
+        result = services.import_prev_subjects(
+            [
+                {"sfzhm": ID_MALE_1980, "xm": "王一", "prev_cert_no": "浙质检077003",
+                 "subjects": "钢结构工程检测", "hgz_no": "浙质检000009"},
+            ],
+            actor=self.assoc,
+        )
+        self.assertEqual(result["people"], 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertFalse(Certificate.objects.filter(sfzhm=ID_MALE_1980).exists())
+
+    def test_converted_rows_have_no_category_and_reuse_cert_rows(self):
+        """换证出来的科目不分 A/B；同名新发证行已存在时复用，不建重复行。"""
+        cert = self._person()
+        subject = self._legacy(cert, "见证取样检测（房建）", "建筑材料及构配件")
+        existing = self._current(cert, "建筑材料及构配件", category="A")
+        self._photo()
+        batch = self._batch()
+        self._finish(batch, subject)
+        services.run_edu_renewal(batch, actor=self.assoc)
+
+        rows = cert.subjects.filter(kind=CertificateSubject.KIND_CERT).exclude(
+            kind=CertificateSubject.KIND_PREV
+        )
+        self.assertEqual([row.id for row in rows], [existing.id])  # 复用，不新增
+        self.assertEqual(existing.category, "A")  # 原有类别不被清空
+        # 再举一个没有既有行的目标：换证行无类别
+        cert2 = self._person(sfzhm=ID_FEMALE_1980, xm="李二", prev_cert_no="浙质检099402")
+        subject2 = self._legacy(cert2, "钢结构工程检测", "钢结构")
+        self._photo(sfzhm=ID_FEMALE_1980, xm="李二")
+        batch2 = self._batch()
+        self._finish(batch2, subject2)
+        services.run_edu_renewal(batch2, actor=self.assoc)
+        renew = cert2.subjects.get(kind=CertificateSubject.KIND_RENEW)
+        self.assertEqual((renew.kmm, renew.category), ("钢结构", ""))
+        self.assertFalse(renew.has_category)
+        self.assertEqual(renew.display_name, "钢结构")
+        # PDF 只放当代科目，换证行以「无类别」口径出现
+        self.assertEqual(cert_pdf.build_certificate_items([renew]), ["钢结构"])

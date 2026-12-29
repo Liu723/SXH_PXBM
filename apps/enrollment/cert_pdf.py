@@ -50,12 +50,16 @@ class CertificateError(Exception):
 
 
 def active_subjects(cert: Certificate) -> list[CertificateSubject]:
-    """证书 PDF 只渲染**当代科目**：上一版培训证的旧科目（`prev_cert_no` 非空）不上证。
+    """证书 PDF 只渲染**当代科目**：新培训发证 + 继续教育换证。
 
-    旧科目留在培训证侧可查，只有换证转换出来的科目（`prev_cert_no` 为空）才进模板。
+    上一版培训证科目（`kind=prev`）不上证，留在培训证侧可查。
+    换证科目没有 A/B 类别，`build_certificate_items` 会按「无类别」处理。
     """
     return list(
-        cert.subjects.filter(prev_cert_no="")
+        cert.subjects.filter(
+            prev_cert_no="",
+            kind__in=(CertificateSubject.KIND_CERT, CertificateSubject.KIND_RENEW),
+        )
         .exclude(state=CertificateSubject.STATE_REVOKED)
         .order_by("kmm", "category")
     )

@@ -1563,6 +1563,16 @@ class CertificateSubject(models.Model):
         (SOURCE_LEGACY, "老证迁移"),
     ]
 
+    # 科目代际：新培训发证（分 A/B 类）/ 继续教育换证（无类别）/ 上一版培训证科目
+    KIND_CERT = "cert"
+    KIND_RENEW = "renew"
+    KIND_PREV = "prev"
+    KIND_CHOICES = [
+        (KIND_CERT, "新培训发证"),
+        (KIND_RENEW, "继续教育换证"),
+        (KIND_PREV, "上一版培训证科目"),
+    ]
+
     id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
     certificate = models.ForeignKey(
         Certificate,
@@ -1582,7 +1592,11 @@ class CertificateSubject(models.Model):
     )
     km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
     kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
-    category = models.CharField("承诺类别", max_length=2, blank=True, default="A")
+    # 只有新培训发证的科目才分 A/B；继续教育换证行与上一版培训证科目都没有类别，留空
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="")
+    kind = models.CharField(
+        "科目代际", max_length=8, choices=KIND_CHOICES, default=KIND_CERT
+    )
     state = models.CharField(
         "发证状态", max_length=16, choices=STATE_CHOICES, default=STATE_PRE_ISSUED
     )
@@ -1618,6 +1632,8 @@ class CertificateSubject(models.Model):
         verbose_name="来源上一版科目",
     )
     note = models.CharField("备注", max_length=200, blank=True, default="")
+    # 新标准已取消的培训证科目（如 05 建筑智能化）：不换证，只打标记
+    deprecated = models.BooleanField("新标准已取消", default=False)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
@@ -1626,20 +1642,30 @@ class CertificateSubject(models.Model):
         verbose_name = "证书科目"
         verbose_name_plural = "证书科目"
         constraints = [
-            # 当代科目（prev_cert_no 为空）仍按「科目代码 + 类别」去重，语义与 M5 一致；
-            # 上一版培训证科目没有科目代码，用「上一版证号 + 专业名 + 类别」区分。
+            # 代际不同即两行：换证行（无类别）与新发证行（A/B）可以并存，互不覆盖。
             models.UniqueConstraint(
-                fields=["certificate", "prev_cert_no", "km_code", "kmm", "category"],
+                fields=["certificate", "kind", "prev_cert_no", "km_code", "kmm", "category"],
                 name="uniq_cert_subject",
             )
         ]
         indexes = [
             models.Index(fields=["state"], name="idx_ecs_state"),
             models.Index(fields=["prev_cert_no", "converted_at"], name="idx_ecs_prev_conv"),
+            models.Index(fields=["kind", "deprecated"], name="idx_ecs_kind_dep"),
         ]
 
     def __str__(self) -> str:
-        return f"{self.kmm}{self.category} [{self.get_state_display()}]"
+        return f"{self.display_name} [{self.get_state_display()}]"
+
+    @property
+    def has_category(self) -> bool:
+        """只有新培训发证的科目才分 A/B；换证行与上一版科目没有类别。"""
+        return self.kind == self.KIND_CERT and bool(self.category)
+
+    @property
+    def display_name(self) -> str:
+        """台账/证书展示用：有类别才拼 A/B。"""
+        return f"{self.kmm}{self.category}" if self.has_category else self.kmm
 
 
 class CertificateChange(models.Model):

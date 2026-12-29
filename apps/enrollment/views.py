@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cert_pdf, cert_storage, services
+from . import cert_pdf, cert_storage, legacy_major, services
 from .forms import (
     ApplicationForm,
     ClassForm,
@@ -980,7 +980,7 @@ def cert_detail(request, hgz_no: str):
     cert = get_object_or_404(Certificate, hgz_no=hgz_no)
     legacy_rows = [
         services.conversion_chain(row)
-        for row in cert.subjects.filter(prev_cert_no__gt="")
+        for row in cert.subjects.filter(kind=CertificateSubject.KIND_PREV)
         .prefetch_related("derived_subjects")
         .order_by("legacy_major", "kmm")
     ]
@@ -989,14 +989,16 @@ def cert_detail(request, hgz_no: str):
         "enrollment/cert_detail.html",
         {
             "cert": cert,
-            "subjects": cert.subjects.filter(prev_cert_no="").order_by("kmm", "category"),
+            "subjects": cert.subjects.filter(
+                kind__in=(CertificateSubject.KIND_CERT, CertificateSubject.KIND_RENEW)
+            ).order_by("kind", "kmm", "category"),
             "legacy_rows": legacy_rows,
             "changes": cert.changes.order_by("-change_date", "-created_at"),
             "audits": AuditLog.objects.filter(
                 object_type=AuditLog.OBJECT_CERTIFICATE, object_id=cert.id
             ).order_by("-created_at")[:30],
             "pending": cert.subjects.filter(
-                state=CertificateSubject.STATE_PRE_ISSUED, prev_cert_no=""
+                state=CertificateSubject.STATE_PRE_ISSUED, kind=CertificateSubject.KIND_CERT
             ).count(),
             "can_revoke": services.is_province_association(request.user),
         },
@@ -1633,7 +1635,10 @@ def edu_batch_detail(request, pk: str):
         {
             "enrollment": row,
             "converted": bool(row.target_major)
-            and row.subject.derived_subjects.filter(kmm=row.target_major).exists(),
+            and any(
+                legacy_major.same_major(derived.kmm, row.target_major)
+                for derived in row.subject.derived_subjects.all()
+            ),
         }
         for row in enrollments
     ]

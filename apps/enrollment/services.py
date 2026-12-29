@@ -2566,13 +2566,20 @@ def set_edu_batch_state(batch: EduBatch, state: str, *, actor, ip: str = "") -> 
 # 来源链路查询（老科目 → 当代科目）
 # ---------------------------------------------------------------------------
 def legacy_subject_targets(subject: CertificateSubject) -> list[str]:
-    """一条上一版培训证科目能换成的现行专业（映射结果，一对多时为多个）。"""
+    """一条培训证科目能换成的合格证科目（一对三时为三个，已取消返回空）。"""
+    if subject.deprecated or subject.kind != CertificateSubject.KIND_PREV:
+        return []
     return legacy_major.normalize_major(subject.legacy_major or subject.kmm)
 
 
 def converted_targets(subject: CertificateSubject) -> set[str]:
-    """这条老科目已经换出来的目标专业（读派生行，走 prefetch 缓存）。"""
-    return {row.kmm for row in subject.derived_subjects.all()}
+    """这条老科目已经换出来的目标科目（读派生行；「检测」后缀写法按容错比对）。"""
+    done: set[str] = set()
+    for row in subject.derived_subjects.all():
+        for name in {row.kmm, legacy_major.strip_suffix(row.kmm)}:
+            if name:
+                done.add(name)
+    return done
 
 
 def legacy_subjects(prev_cert_no: str):
@@ -2586,10 +2593,12 @@ def legacy_subjects(prev_cert_no: str):
 
 
 def current_subjects(hgz_no: str):
-    """按**合格证编号**查当代科目（`prev_cert_no` 为空的才算当代）。"""
+    """按**合格证编号**查当代科目（新培训发证 + 继续教育换证）。"""
     return (
         CertificateSubject.objects.filter(
-            certificate__hgz_no=(hgz_no or "").strip(), prev_cert_no=""
+            certificate__hgz_no=(hgz_no or "").strip(),
+            prev_cert_no="",
+            kind__in=(CertificateSubject.KIND_CERT, CertificateSubject.KIND_RENEW),
         )
         .select_related("certificate", "source_subject")
         .order_by("kmm", "category")
@@ -2599,7 +2608,9 @@ def current_subjects(hgz_no: str):
 def batch_converted_subjects(batch: EduBatch):
     """按**批次**查这批换了哪些当代科目（`converted_batch` 指回批次）。"""
     return (
-        CertificateSubject.objects.filter(converted_batch=batch, prev_cert_no="")
+        CertificateSubject.objects.filter(
+            converted_batch=batch, prev_cert_no="", kind=CertificateSubject.KIND_RENEW
+        )
         .select_related("certificate", "source_subject")
         .order_by("certificate__xm", "kmm")
     )
@@ -2614,21 +2625,27 @@ def conversion_chain(subject: CertificateSubject) -> dict:
         "derived": list(subject.derived_subjects.select_related("converted_batch").order_by("kmm")),
         "converted_at": subject.converted_at,
         "converted_batch": subject.converted_batch,
+        "deprecated": subject.deprecated,
     }
 
 
 def edu_candidates(batch: EduBatch, keyword: str = "", *, limit: int = 500) -> list[dict]:
-    """报名候选 = 上一版培训证科目 × **可选目标专业**（一行一个可选项）。
+    """报名候选 = 培训证科目 × **可选合格证科目**（一行一个可选项）。
 
-    口径（宜搭 D943「证书编号」非空 = 上一版培训证人员科目）：
-    - 一条老科目对多个现行专业时**不自动展开成换证结果**，而是列成多个可选项，
+    口径：
+    - 只有培训证这一代（`kind=prev`）参与换证，更早的合格证（2007–2017）与上岗证不进候选；
+    - 一条培训证科目对多个合格证科目时**不自动展开成换证结果**，而是列成多个可选项，
       报名时自选，报 1 个或 3 个都行；
-    - 已换出的目标专业、本批次已报的目标专业不再出现在可选项里；
+    - 已换出的目标科目、本批次已报的目标科目不再出现在可选项里；
+    - 新标准已取消（05 建筑智能化）的行打标记后不参与候选；
     - 只要还有可选目标，这个人就还在名单里（已有新证也不剔除）。
     """
     queryset = (
         CertificateSubject.objects.filter(
-            prev_cert_no__gt="", certificate__state=Certificate.STATE_VALID
+            kind=CertificateSubject.KIND_PREV,
+            prev_cert_no__gt="",
+            deprecated=False,
+            certificate__state=Certificate.STATE_VALID,
         )
         .select_related("certificate")
         .prefetch_related("derived_subjects")
@@ -2644,7 +2661,7 @@ def edu_candidates(batch: EduBatch, keyword: str = "", *, limit: int = 500) -> l
             | Q(kmm__icontains=text)
         )
 
-    taken = {(row.subject_id, row.target_major) for row in batch.enrollments.all()}
+    taken = {(row.subject_id, legacy_major.strip_suffix(row.target_major)) for row in batch.enrollments.all()}
     rows: list[dict] = []
     for subject in queryset:
         done = converted_targets(subject)
@@ -2699,7 +2716,7 @@ def enroll_edu(batch: EduBatch, picks, *, actor, major: str = "", ip: str = "") 
     skipped = 0
     for subject_id, target in pairs:
         subject = subjects.get(subject_id)
-        if subject is None or not subject.prev_cert_no:
+        if subject is None or subject.kind != CertificateSubject.KIND_PREV or subject.deprecated:
             skipped += 1
             continue
         options = legacy_subject_targets(subject)
@@ -2715,7 +2732,7 @@ def enroll_edu(batch: EduBatch, picks, *, actor, major: str = "", ip: str = "") 
             target = options[0]
         if target not in options:
             raise ValidationError(f"目标专业「{target}」不在「{old_name}」的可选范围内")
-        if subject.derived_subjects.filter(kmm=target).exists():
+        if any(legacy_major.same_major(row.kmm, target) for row in subject.derived_subjects.all()):
             skipped += 1
             continue
 
@@ -2811,23 +2828,33 @@ def _current_subject(
     cert: Certificate,
     name: str,
     *,
-    category: str,
     now,
     source_subject: CertificateSubject | None = None,
     batch: EduBatch | None = None,
 ) -> tuple[CertificateSubject, bool]:
-    """生成/复用一条当代科目行（`prev_cert_no` 为空），并把来源链路补上。"""
-    row = (
-        CertificateSubject.objects.select_for_update()
-        .filter(certificate=cert, prev_cert_no="", kmm=name, category=category)
-        .first()
+    """生成/复用一条**换证**科目行（无 A/B 类别），并把来源链路补上。
+
+    同名科目若已有新培训发证行（A/B），直接复用那一行、保留它的类别，不再建重复行；
+    「检测」后缀写法按容错比对（早期换证遗留）。
+    """
+    existing = [
+        row
+        for row in CertificateSubject.objects.select_for_update().filter(
+            certificate=cert, prev_cert_no=""
+        )
+        if legacy_major.same_major(row.kmm, name)
+    ]
+    row = next(
+        (row for row in existing if row.kind == CertificateSubject.KIND_RENEW),
+        existing[0] if existing else None,
     )
     if row is None:
         row = CertificateSubject.objects.create(
             certificate=cert,
             km_code="",
             kmm=name,
-            category=category,
+            category="",
+            kind=CertificateSubject.KIND_RENEW,
             state=CertificateSubject.STATE_ISSUED,
             source=CertificateSubject.SOURCE_RENEW,
             issued_at=now,
@@ -2836,16 +2863,20 @@ def _current_subject(
         )
         return row, True
 
-    fields = ["state", "issued_at", "source", "updated_at"]
+    fields = ["state", "issued_at", "updated_at"]
     row.state = CertificateSubject.STATE_ISSUED
     row.issued_at = now
-    row.source = CertificateSubject.SOURCE_RENEW
+    if row.kind != CertificateSubject.KIND_CERT:
+        row.source = CertificateSubject.SOURCE_RENEW
+        fields.append("source")
     if source_subject is not None and row.source_subject_id is None:
         row.source_subject = source_subject
         fields.append("source_subject")
     if batch is not None:
         row.converted_batch = batch
         fields.append("converted_batch")
+    row.save(update_fields=fields)
+    return row, False
     row.save(update_fields=fields)
     return row, False
 
@@ -2868,29 +2899,31 @@ def convert_edu_subject(enrollment: EduEnrollment, *, actor, ip: str = "") -> li
 
     old_name = subject.legacy_major or subject.kmm
     options = legacy_subject_targets(subject)
+    if subject.deprecated:
+        raise ValidationError(f"科目「{old_name}」新标准已取消，换证直接跳过")
     if not options:
-        raise ValidationError(f"科目「{old_name}」新标准已取消或未识别，不能换证")
+        raise ValidationError(f"科目「{old_name}」识别不了对应的合格证科目，不能换证")
     target = (enrollment.target_major or "").strip()
     if not target:
         raise ValidationError(f"科目「{old_name}」的报名没有指定目标专业，不能换证")
     if target not in options:
         raise ValidationError(f"目标专业「{target}」不在「{old_name}」的可选范围内，不能换证")
-    if subject.derived_subjects.filter(kmm=target).exists():
+    if any(legacy_major.same_major(row.kmm, target) for row in subject.derived_subjects.all()):
         raise ValidationError(
             f"科目「{old_name}」的目标专业「{target}」已换证，不能重复换证"
         )
 
     cert = Certificate.objects.select_for_update().get(pk=subject.certificate_id)
-    category = (subject.category or "A")[:2]
     now = timezone.now()
     first_in_batch = not CertificateSubject.objects.filter(
-        certificate=cert, converted_batch=enrollment.batch_id, prev_cert_no=""
+        certificate=cert,
+        converted_batch=enrollment.batch_id,
+        kind=CertificateSubject.KIND_RENEW,
     ).exists()
 
     row, _created = _current_subject(
         cert,
         target,
-        category=category,
         now=now,
         source_subject=subject,
         batch=enrollment.batch,
@@ -2911,12 +2944,12 @@ def convert_edu_subject(enrollment: EduEnrollment, *, actor, ip: str = "") -> li
         cert,
         actor=actor,
         change_type=CertificateChange.TYPE_EDUCATION,
-        subjects=f"{target}{category}",
+        subjects=target,  # 换证科目不分 A/B 类，直接写科目名
         edu_major=enrollment.major,
         credit=enrollment.credit,
         content=(
             f"继续教育换证：{old_name} → {target}"
-            f"（第 {len(done)}/{len(options)} 个目标专业）"
+            f"（第 {len(done)}/{len(options)} 个目标专业，无专业类别）"
             + (f"（{enrollment.credit} 学分）" if enrollment.credit else "")
             + f"；沿用编号 {cert.hgz_no}"
         ),
@@ -2947,6 +2980,15 @@ def convert_edu_subject(enrollment: EduEnrollment, *, actor, ip: str = "") -> li
 # ---------------------------------------------------------------------------
 # 上一版培训证科目灌入（演练 / 正式切换按宜搭 D943 同口径迁入）
 # ---------------------------------------------------------------------------
+def is_d943_converted_row(row: dict) -> bool:
+    """宜搭 D943 行识别：**合格证编号 / 专业类别 / 证书编号** 任一非空即为换证后的行。
+
+    待换证的培训证行特征是：姓名、身份证、专业名称、换证日期有值，
+    合格证编号 / 专业类别 / 证书编号三项为空。迁入时按此过滤，避免把已换证的行再灌一遍。
+    """
+    return any((row.get(key) or "").strip() for key in ("hgz_no", "category", "cert_no"))
+
+
 @transaction.atomic
 def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
     """把上一版培训证人员灌成「旧科目行」（`prev_cert_no` 非空）。
@@ -2955,14 +2997,15 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
     `dwm` / `dwid` / `area_code` / `area_name` / `issue_date` / `subjects`
     （整格文本或列表，可含顿号）。
 
-    一条老科目只建**一行**（一对多的目标专业在报名时自选，不在这里展开）；
-    映射不到现行专业的老科目（新标准已取消 / 未识别）**不入库、不进候选**，
-    只在返回值里计数——它们留在老证侧可查，不参与换证。
+    一条培训证科目只建**一行**（一对三的目标科目在报名时自选，不在这里展开）；
+    新标准已取消的科目（05 建筑智能化）也落一行、打 `deprecated` 标记，但不进候选；
+    识别不了的老科目不入库，只在返回值里计数。
     """
     people = 0
     created = 0
     existing = 0
     skipped = 0
+    deprecated_count = 0
     errors: list[str] = []
 
     for person in persons:
@@ -2972,13 +3015,20 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
             skipped += 1
             errors.append(f"{person.get('xm') or sfzhm or '（空）'}：缺少身份证号或上一版培训证编号")
             continue
+        if is_d943_converted_row(person):
+            skipped += 1
+            errors.append(
+                f"{person.get('xm') or sfzhm}：已有合格证编号/专业类别/证书编号，属换证后行，跳过"
+            )
+            continue
 
         raw = person.get("subjects") or []
         raw_names = legacy_major.split_majors(raw) if isinstance(raw, str) else list(raw)
-        # 一条老科目只建一行（一对多不展开：目标专业在报名时自选）
+        # 一条培训证科目只建一行（一对三不展开：目标科目在报名时自选）
         names: list[str] = []
         for item in raw_names:
-            if not legacy_major.normalize_major(item):
+            canonical = legacy_major.canonical_major(item)
+            if not canonical and not legacy_major.is_deprecated(item):
                 skipped += 1
                 continue
             if item not in names:
@@ -3013,20 +3063,29 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
                 datetime.combine(issue_day, datetime.min.time())
             )
         for old_name in names:
+            deprecated = legacy_major.is_deprecated(old_name)
             _row, is_new = CertificateSubject.objects.get_or_create(
                 certificate=cert,
                 prev_cert_no=prev_no,
                 km_code="",
                 kmm=old_name[:60],
-                category="A",
+                category="",
+                kind=CertificateSubject.KIND_PREV,
                 defaults={
                     "legacy_major": old_name[:60],
                     "state": CertificateSubject.STATE_ISSUED,
                     "source": CertificateSubject.SOURCE_LEGACY,
                     "issued_at": issued_at,
-                    "note": "上一版培训证科目（待继续教育换证）",
+                    "deprecated": deprecated,
+                    "note": (
+                        "上一版培训证科目：新标准已取消，不换证"
+                        if deprecated
+                        else "上一版培训证科目（待继续教育换证）"
+                    ),
                 },
             )
+            if deprecated:
+                deprecated_count += 1
             if is_new:
                 created += 1
             else:
@@ -3043,6 +3102,7 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
             "人数": people,
             "新增科目": created,
             "已存在": existing,
+            "已取消": deprecated_count,
             "跳过": skipped,
             "错误": errors[:10],
         },
@@ -3052,6 +3112,7 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
         "people": people,
         "created": created,
         "existing": existing,
+        "deprecated": deprecated_count,
         "skipped": skipped,
         "errors": errors,
     }
@@ -3143,12 +3204,15 @@ def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
         .select_related("certificate", "subject")
         .order_by("xm", "target_major")
     )
-    # 只换「报了名 + 已完成 + 这个目标专业还没换过」的科目
+    # 只换「报了名 + 已完成 + 这个目标科目还没换过」的科目
     targets = [
         enrollment
         for enrollment in pending
         if enrollment.target_major
-        and not enrollment.subject.derived_subjects.filter(kmm=enrollment.target_major).exists()
+        and not any(
+            legacy_major.same_major(row.kmm, enrollment.target_major)
+            for row in enrollment.subject.derived_subjects.all()
+        )
     ]
     if not targets:
         raise ValidationError("没有可换证的科目（需培训结果=完成、已选目标专业且尚未转换）")

@@ -17,8 +17,18 @@ ASSESSED = "已考核"
 NOT_ASSESSED = "未考核"
 NO_DATE_STATUS = "-"
 
-# 老系统把「主体结构（主体结构）」这一分支统一改成大类名
-PARENT_STRUCTURE_PREFIX = "主体结构及装饰装修（主体结构）"
+# 回包口径（2026-12-29 业务方确认）：
+# - 「主体结构及装饰装修（室内环境）」老客户端不认，**整条过滤掉**，不能只截断名字；
+# - 「主体结构及装饰装修（主体结构）」对外统一输出大类名「主体结构及装饰装修」。
+# 两条都按「完整科目名比对」实现，不做字符串截断（避免把「…（主体结构）检测」之类误伤）。
+INDOOR_ENV_NAMES = (
+    "主体结构及装饰装修（室内环境）",
+    "主体结构及装饰装修（室内环境）检测",
+)
+PARENT_STRUCTURE_NAMES = (
+    "主体结构及装饰装修（主体结构）",
+    "主体结构及装饰装修（主体结构）检测",
+)
 PARENT_STRUCTURE_NAME = "主体结构及装饰装修"
 
 KMS_FIELDS = ("km_type", "km_status", "km_name")
@@ -76,7 +86,9 @@ def build_kms(rows) -> list[dict]:
                 continue
             status = ASSESSED if _assessed(row) else NOT_ASSESSED
 
-        if name.startswith(PARENT_STRUCTURE_PREFIX):
-            name = PARENT_STRUCTURE_NAME
+        if name in INDOOR_ENV_NAMES:
+            continue  # 「…（室内环境）」老客户端不认，整条不出现在回包里
+        if name in PARENT_STRUCTURE_NAMES:
+            name = PARENT_STRUCTURE_NAME  # 只改名，不截断
         kms.append({"km_type": km_type, "km_status": status, "km_name": name})
     return kms

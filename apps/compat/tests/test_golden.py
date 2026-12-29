@@ -311,6 +311,38 @@ class CompatRulesTest(SimpleTestCase):
             ],
         )
 
+    def test_kms_indoor_env_filtered_and_parent_structure_renamed(self):
+        """回包口径：室内环境整条过滤；主体结构调整为大类名；都不是字符串截断。"""
+        from apps.compat.kms import build_kms
+
+        def row(name, **kwargs):
+            data = {"selectField_lolhb68x": name}
+            data.update(kwargs)
+            return data
+
+        ok = {"selectField_lzqgth0l": "承诺制", "selectField_lzqkbb35": "首考合格"}
+        kms = build_kms(
+            [
+                row("主体结构及装饰装修（室内环境）", **ok),
+                row("主体结构及装饰装修（主体结构）", **ok),
+                # 早期遗留写法多一个「检测」：仍是同一科目，改名成大类名
+                row("主体结构及装饰装修（主体结构）检测", **ok),
+                row("主体结构及装饰装修（室内环境）检测", **ok),
+                # 名字只是前缀相同、不是同一科目：必须原样输出（不能截断）
+                row("主体结构及装饰装修（主体结构）改造", **ok),
+                row("建筑材料及构配件", **ok),
+            ]
+        )
+        self.assertEqual(
+            [(item["km_status"], item["km_name"]) for item in kms],
+            [
+                ("已考核", "主体结构及装饰装修"),
+                ("已考核", "主体结构及装饰装修"),
+                ("已考核", "主体结构及装饰装修（主体结构）改造"),
+                ("已考核", "建筑材料及构配件"),
+            ],
+        )
+
     def test_pxz_builder_rules(self):
         """kms 为空不生成标签；缺值字面量 None；字段顺序与老报文一致。"""
         from apps.compat.xml_envelope import build_pxz_xml

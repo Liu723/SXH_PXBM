@@ -31,12 +31,13 @@
 <div class="card">
   <h2>当代科目（合格证编号 {{ cert.hgz_no }}）</h2>
   <table>
-    <thead><tr><th>科目</th><th>类别</th><th>发证状态</th><th>来源</th><th>来源上一版科目</th><th>实操考核</th><th>发证时间</th></tr></thead>
+    <thead><tr><th>科目</th><th>代际</th><th>类别</th><th>发证状态</th><th>来源</th><th>来源上一版科目</th><th>实操考核</th><th>发证时间</th></tr></thead>
     <tbody>
       {% for subject in subjects %}
       <tr>
         <td>{{ subject.kmm }}</td>
-        <td>{{ subject.category }}</td>
+        <td>{{ subject.get_kind_display }}</td>
+        <td>{% if subject.has_category %}{{ subject.category }}{% else %}—{% endif %}</td>
         <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
         <td>{{ subject.get_source_display }}</td>
         <td>
@@ -48,7 +49,7 @@
         <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
       </tr>
       {% empty %}
-      <tr><td colspan="7" class="muted">还没有当代科目。</td></tr>
+      <tr><td colspan="8" class="muted">还没有当代科目。</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -83,7 +84,9 @@
         <td>{{ chain.converted_batch.batch_no|default:"—" }}</td>
         <td>{{ chain.converted_at|date:"Y-m-d H:i"|default:"—" }}</td>
         <td>
-          {% if chain.converted %}
+          {% if chain.deprecated %}
+          <span class="badge badge-pending">新标准已取消，不换证</span>
+          {% elif chain.converted %}
           <span class="badge badge-success">{{ chain.derived|length }}/{{ chain.targets|length }} 已转换</span>
           {% else %}
           <span class="badge badge-pending">未转换</span>
