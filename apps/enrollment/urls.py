@@ -23,6 +23,26 @@ urlpatterns = [
     path("exams/", views.exam_list, name="exam-list"),
     path("exams/<str:pk>/", views.exam_detail, name="exam-detail"),
     path("exams/<str:pk>/score/", views.score_record, name="score-record"),
+    # 实操承诺申请（M4 第三段）
+    path("promises/review/", views.promise_review_list, name="promise-review-list"),
+    path("promises/review/<str:pk>/decide/", views.promise_decide, name="promise-decide"),
+    path("promises/", views.promise_list, name="promise-list"),
+    path("promises/new/", views.promise_create, name="promise-create"),
+    path("promises/<str:pk>/", views.promise_detail, name="promise-detail"),
+    path("promises/<str:pk>/submit/", views.promise_submit, name="promise-submit"),
+    path("promises/<str:pk>/materials/", views.promise_material_upload, name="promise-material"),
+    path(
+        "promises/<str:pk>/materials/<str:mid>/file/",
+        views.promise_material_file,
+        name="promise-material-file",
+    ),
+    # 承诺人员公示
+    path("publicity/", views.publicity_list, name="publicity-list"),
+    path("publicity/generate/", views.publicity_generate, name="publicity-generate"),
+    path("publicity/<str:pk>/", views.publicity_detail, name="publicity-detail"),
+    path("publicity/<str:pk>/start/", views.publicity_start, name="publicity-start"),
+    path("publicity/<str:pk>/confirm/", views.publicity_confirm, name="publicity-confirm"),
+    path("publicity/<str:pk>/export/", views.publicity_export, name="publicity-export"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

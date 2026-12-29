@@ -22,6 +22,9 @@ from .models import (
     KsglKscjPxz,
     KsglKscc,
     Material,
+    PromiseApplication,
+    PromisePerson,
+    PromisePublicity,
     PxbmBatch,
     PxbmClass,
     PxbmPhoto,
@@ -594,3 +597,290 @@ class TrainingAndScoreTests(TestCase):
         # 班级/计划创建也留审计（不带 application）
         self.assertTrue(AuditLog.objects.filter(action=AuditLog.ACTION_CLASS_CREATE).exists())
         self.assertTrue(AuditLog.objects.filter(action=AuditLog.ACTION_EXAM_PLAN_CREATE).exists())
+
+
+class PromiseAndPublicityTests(TestCase):
+    """M4 第三段：实操承诺申请 → 协会审批 → 公示名单 → 导出 → 公示确认。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.batch = PxbmBatch.objects.create(id="batch-p1", yyyy="2026", djc="01")
+        cls.org_user = User.objects.create_user("org-p", password="pw-org")
+        UnitAccount.objects.create(
+            user=cls.org_user, dwid="dw-p1", dwm="承诺检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.org2_user = User.objects.create_user("org-p2", password="pw-org2")
+        UnitAccount.objects.create(
+            user=cls.org2_user, dwid="dw-p2", dwm="另一家检测有限公司", area_code="02", area_name="宁波"
+        )
+        cls.assoc = User.objects.create_user("assoc-p", password="pw-assoc", is_staff=True)
+
+    def setUp(self):
+        self.media = tempfile.mkdtemp()
+        self.override = override_settings(MEDIA_ROOT=self.media)
+        self.override.enable()
+        self.app1 = self._application(name="张一", sfzhm="330101198001011230", dwid="dw-p1", dwm="承诺检测有限公司")
+        self.app2 = self._application(name="李二", sfzhm="330101198203041234", dwid="dw-p1", dwm="承诺检测有限公司")
+        self.client.force_login(self.org_user)
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+
+    # -- helpers ---------------------------------------------------------
+    def _application(
+        self,
+        *,
+        name,
+        sfzhm,
+        dwid="dw-p1",
+        dwm="承诺检测有限公司",
+        km_code="01",
+        kmm="材料检测",
+        state=Application.STATE_APPROVED,
+    ):
+        pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            mid=self.batch.id,
+            yyyy="2026",
+            djc="01",
+            u_id=new_id(),
+            xm=name,
+            xb="男",
+            sfzhm=sfzhm,
+            km_code=km_code,
+            kmm=kmm,
+            dwid=dwid,
+            dwm=dwm,
+            area_code="01",
+            area_name="杭州",
+            zt=PxbmRegistration.ZT_APPROVED,
+        )
+        return Application.objects.create(pxbm=pxbm, batch=self.batch, state=state)
+
+    def _create_promise(self, *, category="A", ids_a=(), ids_b=(), km_code="01", kmm="材料检测"):
+        return self.client.post(
+            reverse("enrollment:promise-create"),
+            {
+                "batch_id": self.batch.id,
+                "km_code": km_code,
+                "kmm": kmm,
+                "category": category,
+                "note": "",
+                "ids_a": list(ids_a),
+                "ids_b": list(ids_b),
+            },
+            follow=True,
+        )
+
+    def _upload_material(self, promise, name="承诺书.pdf"):
+        self.client.post(
+            reverse("enrollment:promise-material", args=[promise.id]),
+            {"file": SimpleUploadedFile(name, b"promise-bytes"), "note": ""},
+            follow=True,
+        )
+        return promise.materials.get(file_name=name)
+
+    # -- 闭环 ------------------------------------------------------------
+    def test_promise_submit_approve_publicity_and_confirm(self):
+        resp = self._create_promise(ids_a=[self.app1.id, self.app2.id])
+        self.assertContains(resp, "承诺申请已保存为草稿")
+        promise = PromiseApplication.objects.get()
+        self.assertEqual(promise.state, PromiseApplication.STATE_DRAFT)
+        self.assertEqual(promise.category, PromiseApplication.CATEGORY_A)
+        self.assertEqual(PromisePerson.objects.filter(promise=promise, category="A").count(), 2)
+        self.assertEqual(
+            PromisePerson.objects.filter(promise=promise).first().publicity_state,
+            PromisePerson.PUBLICITY_NONE,
+        )
+
+        # 没有材料不能提交
+        resp = self.client.post(reverse("enrollment:promise-submit", args=[promise.id]), follow=True)
+        self.assertContains(resp, "请先上传承诺材料")
+        self._upload_material(promise)
+        resp = self.client.post(reverse("enrollment:promise-submit", args=[promise.id]), follow=True)
+        self.assertContains(resp, "承诺申请已提交")
+        promise.refresh_from_db()
+        self.assertEqual(promise.state, PromiseApplication.STATE_SUBMITTED)
+
+        # 协会审批通过
+        self.client.force_login(self.assoc)
+        resp = self.client.post(
+            reverse("enrollment:promise-decide", args=[promise.id]),
+            {"decision": "approve", "basis": "承诺书齐全"},
+            follow=True,
+        )
+        self.assertContains(resp, "承诺申请已审批通过")
+        promise.refresh_from_db()
+        self.assertEqual(promise.state, PromiseApplication.STATE_APPROVED)
+
+        # 生成公示名单：科目 × 类别 一份
+        resp = self.client.post(
+            reverse("enrollment:publicity-generate"),
+            {"batch_id": self.batch.id, "note": "2026 年第一批公示"},
+            follow=True,
+        )
+        self.assertContains(resp, "已生成 1 份公示名单")
+        publicity = PromisePublicity.objects.get()
+        self.assertEqual(publicity.batch_no, "GS202601-01A-01")
+        self.assertEqual(publicity.state, PromisePublicity.STATE_NONE)
+        self.assertEqual(publicity.person_count, 2)
+        self.assertEqual(PromisePerson.objects.filter(publicity=publicity).count(), 2)
+
+        # 导出 xlsx 并留痕
+        resp = self.client.get(reverse("enrollment:publicity-export", args=[publicity.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("spreadsheetml", resp["Content-Type"])
+        self.assertTrue(resp.content.startswith(b"PK"))
+        publicity.refresh_from_db()
+        self.assertEqual(publicity.export_count, 1)
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.ACTION_PUBLICITY_EXPORT).exists())
+
+        # 未开始公示不能直接确认
+        resp = self.client.post(
+            reverse("enrollment:publicity-confirm", args=[publicity.id]), {}, follow=True
+        )
+        self.assertContains(resp, "先点「开始公示」")
+
+        resp = self.client.post(
+            reverse("enrollment:publicity-start", args=[publicity.id]), {}, follow=True
+        )
+        self.assertContains(resp, "已进入公示期")
+        publicity.refresh_from_db()
+        self.assertEqual(publicity.state, PromisePublicity.STATE_PERIOD)
+        self.assertEqual(
+            PromisePerson.objects.filter(promise=promise, publicity_state="period").count(), 2
+        )
+
+        resp = self.client.post(
+            reverse("enrollment:publicity-confirm", args=[publicity.id]),
+            {"basis": "公示 7 天无异议"},
+            follow=True,
+        )
+        self.assertContains(resp, "公示已确认")
+        publicity.refresh_from_db()
+        self.assertEqual(publicity.state, PromisePublicity.STATE_PUBLISHED)
+        self.assertEqual(publicity.person_count, 2)
+        self.assertIsNotNone(publicity.confirmed_at)
+        self.assertEqual(
+            PromisePerson.objects.filter(promise=promise, publicity_state="published").count(), 2
+        )
+
+        # 与报名链衔接：报名单公示状态已推进
+        for app in (self.app1, self.app2):
+            app.refresh_from_db()
+            self.assertEqual(app.publicity_state, Application.PUBLICITY_PUBLISHED)
+            self.assertEqual(app.publicity_batch, publicity.batch_no)
+
+        # 机构侧能看到已公示
+        self.client.force_login(self.org_user)
+        resp = self.client.get(reverse("enrollment:promise-detail", args=[promise.id]))
+        self.assertContains(resp, "已公示")
+
+        actions = set(AuditLog.objects.values_list("action", flat=True))
+        for action in (
+            AuditLog.ACTION_PROMISE_CREATE,
+            AuditLog.ACTION_PROMISE_MATERIAL,
+            AuditLog.ACTION_PROMISE_SUBMIT,
+            AuditLog.ACTION_PROMISE_APPROVE,
+            AuditLog.ACTION_PUBLICITY_GENERATE,
+            AuditLog.ACTION_PUBLICITY_START,
+            AuditLog.ACTION_PUBLICITY_CONFIRM,
+        ):
+            self.assertIn(action, actions)
+
+    def test_category_mismatch_and_scope_guards(self):
+        resp = self._create_promise(category="A", ids_a=[self.app1.id], ids_b=[self.app2.id])
+        self.assertContains(resp, "只能在 A 类列勾选人员")
+        self.assertEqual(PromiseApplication.objects.count(), 0)
+
+        other_unit = self._application(
+            name="王三", sfzhm="330101197901011236", dwid="dw-p2", dwm="另一家检测有限公司"
+        )
+        resp = self._create_promise(ids_a=[other_unit.id])
+        self.assertContains(resp, "不属于本单位")
+
+        pending = self._application(
+            name="赵四", sfzhm="330101197802021238", state=Application.STATE_SUBMITTED
+        )
+        resp = self._create_promise(ids_a=[pending.id])
+        self.assertContains(resp, "尚未审核通过")
+
+        other_km = self._application(name="钱五", sfzhm="33010119770303123X", km_code="02", kmm="室内环境")
+        resp = self._create_promise(ids_a=[other_km.id])
+        self.assertContains(resp, "报名科目与承诺科目不一致")
+        self.assertEqual(PromiseApplication.objects.count(), 0)
+
+    def test_ab_category_puts_same_person_in_both_groups(self):
+        resp = self._create_promise(
+            category="AB", ids_a=[self.app1.id], ids_b=[self.app1.id, self.app2.id]
+        )
+        self.assertContains(resp, "承诺申请已保存为草稿")
+        promise = PromiseApplication.objects.get()
+        self.assertEqual(promise.category, PromiseApplication.CATEGORY_AB)
+        self.assertEqual(promise.persons.count(), 3)
+
+        # 同一人同类别重复勾选要拦住
+        self.assertEqual(
+            PromisePerson.objects.filter(promise=promise, sfzhm=self.app1.pxbm.sfzhm).count(), 2
+        )
+
+    def test_return_needs_reason_and_resubmit(self):
+        self._create_promise(ids_a=[self.app1.id])
+        promise = PromiseApplication.objects.get()
+        self._upload_material(promise)
+        self.client.post(reverse("enrollment:promise-submit", args=[promise.id]), follow=True)
+
+        self.client.force_login(self.assoc)
+        resp = self.client.post(
+            reverse("enrollment:promise-decide", args=[promise.id]),
+            {"decision": "return", "reason": ""},
+            follow=True,
+        )
+        self.assertContains(resp, "退回必须填写理由")
+        promise.refresh_from_db()
+        self.assertEqual(promise.state, PromiseApplication.STATE_SUBMITTED)
+
+        self.client.post(
+            reverse("enrollment:promise-decide", args=[promise.id]),
+            {"decision": "return", "reason": "承诺人员身份证过期", "basis": "材料"},
+            follow=True,
+        )
+        promise.refresh_from_db()
+        self.assertEqual(promise.state, PromiseApplication.STATE_RETURNED)
+        self.assertEqual(promise.return_count, 1)
+
+        # 退回后机构可再次提交
+        self.client.force_login(self.org_user)
+        resp = self.client.post(reverse("enrollment:promise-submit", args=[promise.id]), follow=True)
+        self.assertContains(resp, "承诺申请已提交")
+        promise.refresh_from_db()
+        self.assertEqual(promise.state, PromiseApplication.STATE_SUBMITTED)
+
+    def test_permissions_and_visibility(self):
+        self._create_promise(ids_a=[self.app1.id])
+        promise = PromiseApplication.objects.get()
+
+        # 机构不能进审批台/公示台
+        self.assertEqual(self.client.get(reverse("enrollment:promise-review-list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("enrollment:publicity-list")).status_code, 403)
+
+        # 别单位看不到
+        self.client.force_login(self.org2_user)
+        self.assertEqual(
+            self.client.get(reverse("enrollment:promise-detail", args=[promise.id])).status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(reverse("enrollment:promise-submit", args=[promise.id])).status_code, 404
+        )
+
+        # 协会能看全部
+        self.client.force_login(self.assoc)
+        self.assertEqual(
+            self.client.get(reverse("enrollment:promise-detail", args=[promise.id])).status_code, 200
+        )
+        # 没审批通过时生成公示要报错
+        resp = self.client.post(
+            reverse("enrollment:publicity-generate"), {"batch_id": self.batch.id}, follow=True
+        )
+        self.assertContains(resp, "没有待公示的承诺人员")

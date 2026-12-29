@@ -1,0 +1,160 @@
+{% extends "enrollment/base.html" %}
+{% block title %}承诺申请详情{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">{{ promise.kmm }} · {{ promise.get_category_display }}</h2>
+      <div class="muted">{{ promise.dwm }}｜批次 {{ promise.yyyy }}-{{ promise.djc }}｜创建 {{ promise.created_at|date:"Y-m-d H:i" }}</div>
+    </div>
+    <div class="row-actions">
+      <span class="badge badge-{{ promise.state }}">{{ promise.get_state_display }}</span>
+      <a class="btn btn-ghost" href="{{ back_url }}">返回列表</a>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>申请信息</h2>
+  <dl class="kv">
+    <dt>科目</dt><dd>{{ promise.kmm }}（{{ promise.km_code }}）</dd>
+    <dt>承诺类别</dt><dd>{{ promise.get_category_display }}</dd>
+    <dt>单位</dt><dd>{{ promise.dwm }}（{{ promise.dwid }}）</dd>
+    <dt>地区</dt><dd>{{ promise.area_name|default:promise.area_code|default:"—" }}</dd>
+    <dt>承诺人数</dt><dd>{{ persons|length }}</dd>
+    <dt>备注</dt><dd>{{ promise.note|default:"—" }}</dd>
+    <dt>提交时间</dt><dd>{{ promise.submitted_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+    <dt>最近审批</dt><dd>{{ promise.reviewed_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+    <dt>退回次数</dt><dd>{{ promise.return_count }}</dd>
+  </dl>
+  {% if can_edit %}
+  <div class="row-actions" style="margin-top:14px">
+    <form method="post" action="{% url 'enrollment:promise-submit' promise.id %}">
+      {% csrf_token %}
+      <button class="btn btn-primary" type="submit">提交协会审批</button>
+    </form>
+    <span class="muted">提交前至少 1 名承诺人员 + 1 份承诺材料</span>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>承诺人员与公示状态</h2>
+  <table>
+    <thead><tr><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>类别</th><th>公示状态</th><th>公示批次</th></tr></thead>
+    <tbody>
+      {% for person in persons %}
+      <tr>
+        <td>{{ person.xm }}</td>
+        <td>{{ person.sfzhm }}</td>
+        <td>{{ person.dwm }}</td>
+        <td>{{ person.kmm }}（{{ person.km_code }}）</td>
+        <td>{{ person.category }}</td>
+        <td><span class="badge badge-{{ person.publicity_state }}">{{ person.get_publicity_state_display }}</span></td>
+        <td>{{ person.publicity.batch_no|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="muted">还没有承诺人员。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>承诺材料</h2>
+  <table>
+    <thead><tr><th>文件</th><th>大小</th><th>备注</th><th>上传时间</th></tr></thead>
+    <tbody>
+      {% for material in materials %}
+      <tr>
+        <td><a href="{% url 'enrollment:promise-material-file' promise.id material.id %}">{{ material.file_name }}</a></td>
+        <td>{{ material.byte_size }} B</td>
+        <td>{{ material.note|default:"—" }}</td>
+        <td>{{ material.uploaded_at|date:"Y-m-d H:i" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="4" class="muted">还没有承诺材料。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if can_edit %}
+  <form class="inline-form" method="post" action="{% url 'enrollment:promise-material' promise.id %}" enctype="multipart/form-data" style="margin-top:14px">
+    {% csrf_token %}
+    <div class="field" style="flex:1;min-width:220px">
+      <label>承诺材料文件（必填）</label>
+      <input type="file" name="file" required>
+    </div>
+    <div class="field" style="flex:1;min-width:160px">
+      <label>备注</label>
+      <input name="note" maxlength="200">
+    </div>
+    <button class="btn btn-ghost" type="submit">上传材料</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if association and promise.state == "submitted" %}
+<div class="card">
+  <h2>协会审批</h2>
+  <form method="post" action="{% url 'enrollment:promise-decide' promise.id %}">
+    {% csrf_token %}
+    <div class="grid2">
+      <div class="field">
+        <label>审批依据（写进审计）</label>
+        <input name="basis" maxlength="200" placeholder="例：承诺书齐全；2026 年第 1 批">
+      </div>
+      <div class="field">
+        <label>退回理由（选「退回」必填）</label>
+        <input name="reason" maxlength="200">
+      </div>
+    </div>
+    <div class="row-actions">
+      <button class="btn btn-primary" name="decision" value="approve">审批通过</button>
+      <button class="btn btn-danger" name="decision" value="return">退回整改</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>关联公示名单</h2>
+  <table>
+    <thead><tr><th>公示批次号</th><th>人数</th><th>公示状态</th><th>生成时间</th><th>公示确认时间</th></tr></thead>
+    <tbody>
+      {% for publicity in publicities %}
+      <tr>
+        <td>{% if association %}<a href="{% url 'enrollment:publicity-detail' publicity.id %}">{{ publicity.batch_no }}</a>{% else %}{{ publicity.batch_no }}{% endif %}</td>
+        <td>{{ publicity.person_count }}</td>
+        <td><span class="badge badge-{{ publicity.state }}">{{ publicity.get_state_display }}</span></td>
+        <td>{{ publicity.generated_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ publicity.confirmed_at|date:"Y-m-d H:i"|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5" class="muted">协会还没有为该承诺人员生成公示名单。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>操作审计 <span class="muted">（谁、何时、依据什么、状态从哪到哪）</span></h2>
+  <table>
+    <thead><tr><th>时间</th><th>操作人</th><th>单位</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
+    <tbody>
+      {% for audit in audits %}
+      <tr>
+        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+        <td>{{ audit.actor_name|default:"—" }}</td>
+        <td>{{ audit.actor_unit|default:"—" }}</td>
+        <td>{{ audit.get_action_display }}</td>
+        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+        <td>{{ audit.basis|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="muted">还没有操作记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

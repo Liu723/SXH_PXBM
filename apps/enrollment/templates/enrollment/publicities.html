@@ -1,0 +1,56 @@
+{% extends "enrollment/base.html" %}
+{% block title %}公示管理{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>承诺人员公示</h2>
+  <div class="muted">
+    生成规则：本批次「承诺审批通过且未公示」的人员，按「科目 × 承诺类别」自动分组，每组一份名单。
+    公示只有三个状态位（未公示 / 公示期 / 已公示）；7 天是线下约定，系统不卡日期。
+  </div>
+</div>
+
+<div class="card">
+  <h2>生成公示名单</h2>
+  <form class="inline-form" method="post" action="{% url 'enrollment:publicity-generate' %}">
+    {% csrf_token %}
+    <div class="field" style="min-width:220px">
+      <label>报名批次</label>
+      <select name="batch_id" required>
+        {% for item in batches %}
+        <option value="{{ item.id }}">{{ item.yyyy }}-{{ item.djc }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field" style="flex:1;min-width:220px">
+      <label>备注</label>
+      <input name="note" maxlength="200" placeholder="例：2026 年第一批实操承诺公示">
+    </div>
+    <button class="btn btn-primary" type="submit">生成公示名单</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>公示台账</h2>
+  <table>
+    <thead><tr><th>公示批次号</th><th>批次</th><th>科目</th><th>类别</th><th>人数</th><th>公示状态</th><th>生成人</th><th>生成时间</th><th>公示确认</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.batch_no }}</td>
+        <td>{{ row.yyyy }}-{{ row.djc }}</td>
+        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
+        <td>{{ row.category }}</td>
+        <td>{{ row.person_count }}</td>
+        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+        <td>{{ row.generated_by.username|default:"—" }}</td>
+        <td>{{ row.generated_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ row.confirmed_at|date:"Y-m-d H:i"|default:"—" }}</td>
+        <td><a href="{% url 'enrollment:publicity-detail' row.id %}">查看</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="10" class="muted">还没有公示名单。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

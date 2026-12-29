@@ -487,6 +487,15 @@ class AuditLog(models.Model):
     ACTION_TRAIN_MARK = "train_mark"
     ACTION_EXAM_PLAN_CREATE = "exam_plan_create"
     ACTION_SCORE_RECORD = "score_record"
+    ACTION_PROMISE_CREATE = "promise_create"
+    ACTION_PROMISE_SUBMIT = "promise_submit"
+    ACTION_PROMISE_APPROVE = "promise_approve"
+    ACTION_PROMISE_RETURN = "promise_return"
+    ACTION_PROMISE_MATERIAL = "promise_material"
+    ACTION_PUBLICITY_GENERATE = "publicity_generate"
+    ACTION_PUBLICITY_START = "publicity_start"
+    ACTION_PUBLICITY_CONFIRM = "publicity_confirm"
+    ACTION_PUBLICITY_EXPORT = "publicity_export"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -504,6 +513,15 @@ class AuditLog(models.Model):
         (ACTION_TRAIN_MARK, "登记培训情况"),
         (ACTION_EXAM_PLAN_CREATE, "新建考试计划"),
         (ACTION_SCORE_RECORD, "录入成绩"),
+        (ACTION_PROMISE_CREATE, "新建承诺申请"),
+        (ACTION_PROMISE_SUBMIT, "提交承诺申请"),
+        (ACTION_PROMISE_APPROVE, "承诺审批通过"),
+        (ACTION_PROMISE_RETURN, "承诺申请退回"),
+        (ACTION_PROMISE_MATERIAL, "上传承诺材料"),
+        (ACTION_PUBLICITY_GENERATE, "生成公示名单"),
+        (ACTION_PUBLICITY_START, "开始公示"),
+        (ACTION_PUBLICITY_CONFIRM, "公示确认"),
+        (ACTION_PUBLICITY_EXPORT, "导出公示名单"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -511,12 +529,16 @@ class AuditLog(models.Model):
     OBJECT_PHOTO = "photo"
     OBJECT_CLASS = "class"
     OBJECT_EXAM_PLAN = "exam_plan"
+    OBJECT_PROMISE = "promise"
+    OBJECT_PUBLICITY = "publicity"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
         (OBJECT_PHOTO, "照片"),
         (OBJECT_CLASS, "培训班级"),
         (OBJECT_EXAM_PLAN, "考试计划"),
+        (OBJECT_PROMISE, "承诺申请"),
+        (OBJECT_PUBLICITY, "公示名单"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -746,3 +768,272 @@ class ExamPlan(models.Model):
 
     def __str__(self) -> str:
         return f"{self.kscc} {self.get_state_display()}"
+
+
+# ---------------------------------------------------------------------------
+# 实操承诺申请与承诺人员公示（M4 第三段）
+#
+# 老库结论（2026-12-29 只读探针 all_tables/all_tab_comments）：
+# SGZ2 里**没有**实操承诺、承诺计划、承诺人员信息、公示名单这四类表；
+# 唯一近似的是 `R_TR`「地区协会培训承诺和抽验结果-接口表」（13 列、0 行），
+# 语义是地区协会抽验结果的对外接口，不是 2024 新流程的承诺申请，故**不套用**，
+# 按新域建表（`enroll_promise*`）。承诺类别 / 公示状态的口径参考宜搭表单字段，
+# 但只落在本系统自己的表里，不回写宜搭。
+# ---------------------------------------------------------------------------
+class PromisePublicity(models.Model):
+    """承诺人员公示名单（一批 = 一个批次 × 一个科目 × 一个承诺类别）。
+
+    `state` 只有三个位：未公示 → 公示期 → 已公示。
+    7 天公示期是线下约定，系统**不存日期、不做时间卡点**，
+    「开始公示」「公示确认」都是工作人员人工点的动作。
+    """
+
+    STATE_NONE = "none"
+    STATE_PERIOD = "period"
+    STATE_PUBLISHED = "published"
+    STATE_CHOICES = [
+        (STATE_NONE, "未公示"),
+        (STATE_PERIOD, "公示期"),
+        (STATE_PUBLISHED, "已公示"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch_no = models.CharField("公示批次号", max_length=64, unique=True)
+    batch = models.ForeignKey(
+        PxbmBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="batch_id",
+        related_name="publicities",
+        verbose_name="报名批次",
+    )
+    yyyy = models.CharField("年度", max_length=4, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="")
+    state = models.CharField(
+        "公示状态", max_length=16, choices=STATE_CHOICES, default=STATE_NONE
+    )
+    person_count = models.PositiveIntegerField("人数", default=0)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    generated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="generated_by_id",
+        related_name="enroll_publicities",
+        verbose_name="生成人",
+    )
+    generated_at = models.DateTimeField("生成时间", auto_now_add=True)
+    started_at = models.DateTimeField("开始公示时间", null=True, blank=True)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="confirmed_by_id",
+        related_name="enroll_publicity_confirms",
+        verbose_name="公示确认人",
+    )
+    confirmed_at = models.DateTimeField("公示确认时间", null=True, blank=True)
+    export_count = models.PositiveIntegerField("导出次数", default=0)
+
+    class Meta:
+        db_table = "enroll_promise_publicity"
+        verbose_name = "承诺人员公示名单"
+        verbose_name_plural = "承诺人员公示名单"
+        indexes = [
+            models.Index(fields=["yyyy", "djc", "km_code"], name="idx_epub_km"),
+            models.Index(fields=["state"], name="idx_epub_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.batch_no} {self.get_state_display()}"
+
+
+class PromiseApplication(models.Model):
+    """机构侧「实操承诺申请」（一个批次 × 一个科目 × 一个承诺类别）。
+
+    状态机与报名一致：draft → submitted →（returned → submitted）→ approved。
+    """
+
+    CATEGORY_A = "A"
+    CATEGORY_B = "B"
+    CATEGORY_AB = "AB"
+    CATEGORY_CHOICES = [
+        (CATEGORY_A, "A类"),
+        (CATEGORY_B, "B类"),
+        (CATEGORY_AB, "A类+B类"),
+    ]
+
+    STATE_DRAFT = "draft"
+    STATE_SUBMITTED = "submitted"
+    STATE_RETURNED = "returned"
+    STATE_APPROVED = "approved"
+    STATE_CHOICES = [
+        (STATE_DRAFT, "草稿"),
+        (STATE_SUBMITTED, "已提交待审批"),
+        (STATE_RETURNED, "已退回"),
+        (STATE_APPROVED, "审批通过"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    batch = models.ForeignKey(
+        PxbmBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="batch_id",
+        related_name="promises",
+        verbose_name="报名批次",
+    )
+    yyyy = models.CharField("年度", max_length=4, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
+    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2)
+    kmm = models.CharField("科目名称", max_length=60)
+    category = models.CharField(
+        "承诺类别", max_length=2, choices=CATEGORY_CHOICES, default=CATEGORY_A
+    )
+    state = models.CharField(
+        "审批状态", max_length=16, choices=STATE_CHOICES, default=STATE_DRAFT
+    )
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    submitted_at = models.DateTimeField("提交时间", null=True, blank=True)
+    reviewed_at = models.DateTimeField("最近审批时间", null=True, blank=True)
+    return_count = models.PositiveSmallIntegerField("退回次数", default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="created_by_id",
+        related_name="enroll_promises",
+        verbose_name="创建人",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_promise"
+        verbose_name = "实操承诺申请"
+        verbose_name_plural = "实操承诺申请"
+        indexes = [
+            models.Index(fields=["dwid", "state"], name="idx_epromise_dw"),
+            models.Index(fields=["yyyy", "djc", "km_code"], name="idx_epromise_km"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.dwm} {self.kmm} {self.category}"
+
+
+class PromisePerson(models.Model):
+    """承诺人员（一个人可以同时出现在 A 类与 B 类，所以粒度是「申请 × 人类别」）。"""
+
+    CATEGORY_CHOICES = [(PromiseApplication.CATEGORY_A, "A类"), (PromiseApplication.CATEGORY_B, "B类")]
+
+    PUBLICITY_NONE = PromisePublicity.STATE_NONE
+    PUBLICITY_PERIOD = PromisePublicity.STATE_PERIOD
+    PUBLICITY_PUBLISHED = PromisePublicity.STATE_PUBLISHED
+    PUBLICITY_CHOICES = PromisePublicity.STATE_CHOICES
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    promise = models.ForeignKey(
+        PromiseApplication,
+        on_delete=models.CASCADE,
+        db_column="promise_id",
+        related_name="persons",
+        verbose_name="承诺申请",
+    )
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="application_id",
+        related_name="promise_persons",
+        verbose_name="报名记录",
+    )
+    publicity = models.ForeignKey(
+        PromisePublicity,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="publicity_id",
+        related_name="persons",
+        verbose_name="公示名单",
+    )
+    u_id = models.CharField("人员ID", max_length=36, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField(
+        "承诺类别", max_length=2, choices=CATEGORY_CHOICES, default=PromiseApplication.CATEGORY_A
+    )
+    publicity_state = models.CharField(
+        "公示状态", max_length=16, choices=PUBLICITY_CHOICES, default=PUBLICITY_NONE
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_promise_person"
+        verbose_name = "承诺人员"
+        verbose_name_plural = "承诺人员"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["promise", "sfzhm", "category"], name="uniq_promise_person"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["publicity", "publicity_state"], name="idx_epp_pub"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.kmm}{self.category}"
+
+
+class PromiseMaterial(models.Model):
+    """承诺材料（报名材料表挂的是报名单，承诺申请单独存附件）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    promise = models.ForeignKey(
+        PromiseApplication,
+        on_delete=models.CASCADE,
+        db_column="promise_id",
+        related_name="materials",
+        verbose_name="承诺申请",
+    )
+    file_name = models.CharField("文件名", max_length=255)
+    mime = models.CharField("MIME", max_length=64, blank=True, default="")
+    byte_size = models.PositiveIntegerField("字节数", default=0)
+    sha256 = models.CharField("内容 sha256", max_length=64, blank=True, default="")
+    object_key = models.CharField("对象键/路径", max_length=255, blank=True, default="")
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="uploaded_by_id",
+        related_name="enroll_promise_materials",
+        verbose_name="上传人",
+    )
+    uploaded_at = models.DateTimeField("上传时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_promise_material"
+        verbose_name = "承诺材料"
+        verbose_name_plural = "承诺材料"
+
+    def __str__(self) -> str:
+        return self.file_name

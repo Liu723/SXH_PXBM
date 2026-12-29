@@ -1,0 +1,51 @@
+{% extends "enrollment/base.html" %}
+{% block title %}承诺审批{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">实操承诺审批</h2>
+      <div class="muted">机构提交 → 协会通过/退回（退回必填理由）；通过后才能进入公示</div>
+    </div>
+    <a class="btn btn-ghost" href="{% url 'enrollment:publicity-list' %}">公示管理</a>
+  </div>
+</div>
+
+<div class="card">
+  <form class="inline-form" method="get" action="{% url 'enrollment:promise-review-list' %}">
+    <div class="field" style="min-width:200px">
+      <label>按状态筛选</label>
+      <select name="state">
+        {% for code, label in states %}
+        <option value="{{ code }}" {% if code == state %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        <option value="all" {% if state == "all" %}selected{% endif %}>全部</option>
+      </select>
+    </div>
+    <button class="btn btn-ghost" type="submit">筛选</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>承诺申请列表</h2>
+  <table>
+    <thead><tr><th>单位</th><th>科目</th><th>承诺类别</th><th>人数</th><th>状态</th><th>提交时间</th><th>退回次数</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.dwm }}</td>
+        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
+        <td>{{ row.get_category_display }}</td>
+        <td>{{ row.persons.count }}</td>
+        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+        <td>{{ row.submitted_at|date:"Y-m-d H:i"|default:"—" }}</td>
+        <td>{{ row.return_count }}</td>
+        <td><a href="{% url 'enrollment:promise-detail' row.id %}">审批</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="8" class="muted">没有符合条件的承诺申请。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -288,6 +288,46 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe m
 - 准考证号 `zkz_bh`（4 位年 + 2 位科目 + 4 位流水）与准考证生成属 M5，成绩行该列暂空
 - 成绩导入（Excel/临时表 `KSGL_KSCJ_INPUT_LOG`）未做，本期只做单人逐条录入
 
+## 实操承诺申请与承诺人员公示（M4 第三段）
+
+2024 新流程的前半段：机构按科目提交**实操承诺申请**（A/B 承诺类别 + 多名承诺人员 + 承诺材料）→ 协会**审批通过 / 退回** → 协会**生成公示名单**并导出 Excel → 工作人员人工**开始公示 / 公示确认**。预发证、实操考核、撤证留到 M5。
+
+**老库探针结论（Oracle `SGZ2` 只读，2026-12-29）**
+
+`all_tables` + `all_tab_comments` 全量扫描「承诺 / 实操 / 公示」：**老库没有实操承诺、承诺计划、承诺人员信息、公示名单这四类表**。唯一近似的是 `R_TR`「地区协会培训承诺和抽验结果-接口表」（13 列、0 行、`OP`/`OP_CH` 记抽验结果），语义是地区协会抽验结果对外接口，不是 2024 承诺流程，**未套用**，按新域建表。
+
+**新增表（全部新表，无老表兼容）**
+
+| 表 | 说明 |
+|---|---|
+| `enroll_promise` | 承诺申请主表：批次 + 科目 + 承诺类别（A / B / AB）、单位快照、`state`（draft/submitted/returned/approved）、退回次数 |
+| `enroll_promise_person` | 承诺人员：一个人可同时进 A、B 两类；冗余姓名/身份证/单位/科目快照；`publicity_state` 三态（未公示 / 公示期 / 已公示）；`(promise, sfzhm, category)` 唯一 |
+| `enroll_promise_material` | 承诺材料附件（文件落 `MEDIA_ROOT/promise_materials/<sha前两位>/<sha>`） |
+| `enroll_promise_publicity` | 公示名单：一批 = 批次 × 科目 × 承诺类别，`batch_no` 形如 `GS202609-01A-01`；`state` 三态；公示确认人/时间、导出次数 |
+
+**状态推进与留痕**
+
+- 承诺申请：`draft →（提交）submitted →（通过）approved`，`submitted →（退回，必填理由）returned →（再提交）submitted`；提交前置「至少 1 名承诺人员 + 1 份承诺材料」
+- 公示：生成时为「未公示」→ 人工点「开始公示」变「公示期」→ 人工点「公示确认」变「已公示」。**系统不存公示起止日期、不做 7 天时间卡点**，与宜搭现状一致（线下约定）
+- 公示确认时同步写回报名链：匹配到的 `enroll_application.publicity_state = published`、`publicity_batch = 公示批次号`，机构侧报名详情可直接看到
+- 全部动作写 `enroll_audit`（新增动作：`promise_create/submit/approve/return/material`、`publicity_generate/start/confirm/export`；对象类型 `promise`、`publicity`），公示确认还会为每条报名单各留一条审计（`from_state` 为原公示状态）
+- 承诺类别支持「自动选择」：新建页默认带出本单位上一次承诺申请的类别（`enroll_promise` 空库时按 A 类）
+
+**测试与自验**
+
+```powershell
+$env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe manage.py test
+$env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe manage.py migrate enrollment
+.\.venv\Scripts\python.exe _legacy_tmp\e2e_enrollment.py   # 一条链跑到「公示确认」，脚本不入库
+```
+
+**本节缺口**
+
+- 公示名单导出用 `openpyxl` 现场生成（表头：序号/姓名/身份证号/单位名称/科目/承诺类别/公示状态），未做名单模板盖章版
+- 承诺材料只做上传与下载，没有逐件审核状态（审批结论在申请级别）
+- 宜搭侧字段（`checkboxField_ly6kq0sq` 科目类别、`selectField_lol5numx` 公示状态等）只作口径参考，**不写宜搭**
+- 预发证（一键发证）、实操考核、考核结果公示与撤证属 M5，`application.cert_state` / `cert_no` 仍为空占位
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

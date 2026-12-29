@@ -111,3 +111,27 @@ class ExamPlanForm(forms.Form):
             "plan_size": self.cleaned_data.get("plan_size") or 0,
             "note": (self.cleaned_data.get("note") or "").strip(),
         }
+
+
+class PromiseForm(forms.Form):
+    """实操承诺申请（机构侧）。人员勾选在视图里按 A/B 两列收集。"""
+
+    km_code = forms.CharField(max_length=2, label="科目代码")
+    kmm = forms.CharField(max_length=60, label="科目名称")
+    category = forms.ChoiceField(
+        choices=[("A", "A 类"), ("B", "B 类"), ("AB", "A 类 + B 类")], label="承诺类别"
+    )
+    note = forms.CharField(max_length=200, required=False, label="备注")
+
+    def as_payload(self) -> dict:
+        return {
+            "km_code": (self.cleaned_data["km_code"] or "").strip(),
+            "kmm": (self.cleaned_data["kmm"] or "").strip(),
+            "category": self.cleaned_data["category"],
+            "note": (self.cleaned_data.get("note") or "").strip(),
+        }
+
+
+class PromiseMaterialForm(forms.Form):
+    file = forms.FileField(label="承诺材料")
+    note = forms.CharField(max_length=200, required=False, label="备注")

@@ -28,6 +28,10 @@ from .models import (
     KsglKscjPxz,
     KsglKscc,
     Material,
+    PromiseApplication,
+    PromiseMaterial,
+    PromisePerson,
+    PromisePublicity,
     PxbmClass,
     PxbmPhoto,
     PxbmRegistration,
@@ -759,3 +763,432 @@ def record_score(
         ip=ip,
     )
     return record
+
+
+# ---------------------------------------------------------------------------
+# 实操承诺申请（M4 第三段）
+# ---------------------------------------------------------------------------
+PROMISE_EDITABLE_STATES = {PromiseApplication.STATE_DRAFT, PromiseApplication.STATE_RETURNED}
+
+
+def default_promise_category(*, dwid: str) -> str:
+    """自动带出本单位上一次承诺申请的类别（没有就按 A 类）。"""
+    last = PromiseApplication.objects.filter(dwid=dwid or "").order_by("-created_at").first()
+    return last.category if last else PromiseApplication.CATEGORY_A
+
+
+def promise_candidates(*, batch, dwid: str):
+    """可承诺人员：本单位在本批次下报名已审核通过的人。"""
+    return (
+        Application.objects.filter(
+            state=Application.STATE_APPROVED, batch=batch, pxbm__dwid=dwid or ""
+        )
+        .select_related("pxbm")
+        .order_by("pxbm__km_code", "pxbm__xm")
+    )
+
+
+def _check_promise_person(*, application: Application, unit: UnitAccount, batch, km_code: str) -> None:
+    pxbm = application.pxbm
+    if pxbm.dwid != unit.dwid:
+        raise ValidationError(f"{pxbm.xm} 不属于本单位，不能加入承诺申请")
+    if application.state != Application.STATE_APPROVED:
+        raise ValidationError(f"{pxbm.xm} 的报名尚未审核通过，不能加入承诺申请")
+    if batch is not None and (pxbm.mid or "") != batch.id:
+        raise ValidationError(f"{pxbm.xm} 不在所选批次")
+    if (pxbm.km_code or "") != km_code:
+        raise ValidationError(f"{pxbm.xm} 的报名科目与承诺科目不一致")
+
+
+@transaction.atomic
+def create_promise(
+    *,
+    actor,
+    batch,
+    km_code: str,
+    kmm: str,
+    category: str,
+    persons: list[tuple[str, str]],
+    note: str = "",
+    ip: str = "",
+) -> PromiseApplication:
+    """新建承诺申请（草稿）。`persons` 是 [(报名单ID, 'A'|'B'), ...]。"""
+    unit = require_unit(actor)
+    km_code = (km_code or "").strip()
+    kmm = (kmm or "").strip()
+    category = (category or "").strip()
+    if not km_code or not kmm:
+        raise ValidationError("科目代码与科目名称必填")
+    if category not in {c for c, _ in PromiseApplication.CATEGORY_CHOICES}:
+        raise ValidationError("承诺类别只能是 A 类、B 类或 A+B 类")
+    if not persons:
+        raise ValidationError("请至少勾选一名承诺人员")
+
+    promise = PromiseApplication.objects.create(
+        batch=batch,
+        yyyy=batch.yyyy or "",
+        djc=batch.djc or "",
+        dwid=unit.dwid,
+        dwm=unit.dwm,
+        area_code=unit.area_code or "",
+        area_name=unit.area_name or "",
+        km_code=km_code,
+        kmm=kmm,
+        category=category,
+        note=note[:200],
+        state=PromiseApplication.STATE_DRAFT,
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    seen: set[tuple[str, str]] = set()
+    for application_id, person_category in persons:
+        person_category = (person_category or "").strip()
+        if person_category not in {c for c, _ in PromisePerson.CATEGORY_CHOICES}:
+            raise ValidationError("承诺人员的类别只能是 A 类或 B 类")
+        if category != PromiseApplication.CATEGORY_AB and person_category != category:
+            raise ValidationError("承诺类别与人员所属类别不一致（选 A/B 时人员只能在同一类别）")
+        application = Application.objects.select_related("pxbm").filter(pk=application_id).first()
+        if application is None:
+            raise ValidationError("勾选的承诺人员不存在")
+        _check_promise_person(application=application, unit=unit, batch=batch, km_code=km_code)
+        pxbm = application.pxbm
+        key = (pxbm.sfzhm or "", person_category)
+        if key in seen:
+            raise ValidationError(f"{pxbm.xm} 在同一类别下重复勾选")
+        seen.add(key)
+        PromisePerson.objects.create(
+            promise=promise,
+            application=application,
+            u_id=pxbm.u_id or "",
+            xm=pxbm.xm or "",
+            sfzhm=pxbm.sfzhm or "",
+            xb=pxbm.xb or "",
+            dwid=pxbm.dwid or "",
+            dwm=pxbm.dwm or "",
+            km_code=pxbm.km_code or "",
+            kmm=pxbm.kmm or "",
+            category=person_category,
+            publicity_state=PromisePerson.PUBLICITY_NONE,
+        )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PROMISE_CREATE,
+        object_type=AuditLog.OBJECT_PROMISE,
+        object_id=promise.id,
+        to_state=PromiseApplication.STATE_DRAFT,
+        detail={"科目": kmm, "类别": category, "人数": len(seen)},
+        ip=ip,
+    )
+    return promise
+
+
+@transaction.atomic
+def add_promise_material(
+    promise: PromiseApplication, *, actor, upload, note: str = "", ip: str = ""
+) -> PromiseMaterial:
+    """承诺材料落文件系统（MEDIA_ROOT/promise_materials/<sha 前两位>/<sha>）。"""
+    import hashlib
+    from pathlib import Path
+
+    from django.conf import settings
+
+    if promise.state not in PROMISE_EDITABLE_STATES:
+        raise ValidationError("承诺申请已提交，不能再补材料")
+    content = upload.read()
+    if not content:
+        raise ValidationError("材料内容为空")
+    digest = hashlib.sha256(content).hexdigest()
+    rel = Path("promise_materials") / digest[:2] / digest
+    target = Path(settings.MEDIA_ROOT) / rel
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    material = PromiseMaterial.objects.create(
+        promise=promise,
+        file_name=(getattr(upload, "name", "") or "material")[:255],
+        mime=getattr(upload, "content_type", "") or "",
+        byte_size=len(content),
+        sha256=digest,
+        object_key=str(rel).replace("\\", "/"),
+        note=note[:200],
+        uploaded_by=actor if getattr(actor, "pk", None) else None,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PROMISE_MATERIAL,
+        object_type=AuditLog.OBJECT_PROMISE,
+        object_id=promise.id,
+        basis=f"材料：{material.file_name}"[:200],
+        detail={"文件名": material.file_name, "字节": material.byte_size},
+        ip=ip,
+    )
+    return material
+
+
+@transaction.atomic
+def submit_promise(promise: PromiseApplication, *, actor, ip: str = "") -> PromiseApplication:
+    if promise.state not in PROMISE_EDITABLE_STATES:
+        raise ValidationError("当前状态不能提交（只有草稿或已退回可以提交）")
+    if not promise.persons.exists():
+        raise ValidationError("承诺申请至少要有 1 名承诺人员")
+    if not promise.materials.exists():
+        raise ValidationError("请先上传承诺材料再提交")
+
+    from_state = promise.state
+    promise.submitted_at = timezone.now()
+    promise.save(update_fields=["submitted_at", "updated_at"])
+    promise.state = PromiseApplication.STATE_SUBMITTED
+    promise.save(update_fields=["state", "updated_at"])
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PROMISE_SUBMIT,
+        object_type=AuditLog.OBJECT_PROMISE,
+        object_id=promise.id,
+        from_state=from_state,
+        to_state=PromiseApplication.STATE_SUBMITTED,
+        detail={"人数": promise.persons.count()},
+        ip=ip,
+    )
+    return promise
+
+
+@transaction.atomic
+def approve_promise(
+    promise: PromiseApplication, *, actor, basis: str = "", ip: str = ""
+) -> PromiseApplication:
+    if promise.state != PromiseApplication.STATE_SUBMITTED:
+        raise ValidationError("只有「已提交待审批」的承诺申请可以审批通过")
+
+    promise.reviewed_at = timezone.now()
+    promise.save(update_fields=["reviewed_at", "updated_at"])
+    promise.state = PromiseApplication.STATE_APPROVED
+    promise.save(update_fields=["state", "updated_at"])
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PROMISE_APPROVE,
+        object_type=AuditLog.OBJECT_PROMISE,
+        object_id=promise.id,
+        from_state=PromiseApplication.STATE_SUBMITTED,
+        to_state=PromiseApplication.STATE_APPROVED,
+        basis=basis,
+        detail={"科目": promise.kmm, "类别": promise.category},
+        ip=ip,
+    )
+    return promise
+
+
+@transaction.atomic
+def return_promise(
+    promise: PromiseApplication, *, actor, reason: str, basis: str = "", ip: str = ""
+) -> PromiseApplication:
+    if promise.state != PromiseApplication.STATE_SUBMITTED:
+        raise ValidationError("只有「已提交待审批」的承诺申请可以退回")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationError("退回必须填写理由，机构要按理由整改")
+
+    promise.reviewed_at = timezone.now()
+    promise.return_count += 1
+    promise.save(update_fields=["reviewed_at", "return_count", "updated_at"])
+    promise.state = PromiseApplication.STATE_RETURNED
+    promise.save(update_fields=["state", "updated_at"])
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PROMISE_RETURN,
+        object_type=AuditLog.OBJECT_PROMISE,
+        object_id=promise.id,
+        from_state=PromiseApplication.STATE_SUBMITTED,
+        to_state=PromiseApplication.STATE_RETURNED,
+        basis=basis,
+        detail={"理由": reason},
+        ip=ip,
+    )
+    return promise
+
+
+# ---------------------------------------------------------------------------
+# 承诺人员公示（生成 → 开始公示 → 公示确认 → 导出）
+# ---------------------------------------------------------------------------
+@transaction.atomic
+def generate_publicity(*, actor, batch, note: str = "", ip: str = "") -> list[PromisePublicity]:
+    """把本批次「承诺审批通过且未公示」的人员按 科目 × 类别 分组成公示名单。"""
+    persons = list(
+        PromisePerson.objects.filter(
+            publicity__isnull=True,
+            promise__state=PromiseApplication.STATE_APPROVED,
+            promise__batch=batch,
+        )
+        .select_related("promise")
+        .order_by("km_code", "category", "xm")
+    )
+    if not persons:
+        raise ValidationError("该批次没有待公示的承诺人员（需承诺申请审批通过）")
+
+    groups: dict[tuple[str, str, str], list[PromisePerson]] = {}
+    for person in persons:
+        groups.setdefault((person.km_code, person.kmm, person.category), []).append(person)
+
+    created: list[PromisePublicity] = []
+    for (km_code, kmm, category), people in groups.items():
+        used = PromisePublicity.objects.filter(
+            yyyy=batch.yyyy or "", djc=batch.djc or "", km_code=km_code, category=category
+        ).count()
+        batch_no = f"GS{batch.yyyy or ''}{batch.djc or ''}-{km_code}{category}-{used + 1:02d}"
+        publicity = PromisePublicity.objects.create(
+            batch_no=batch_no,
+            batch=batch,
+            yyyy=batch.yyyy or "",
+            djc=batch.djc or "",
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=PromisePublicity.STATE_NONE,
+            person_count=len(people),
+            note=note[:200],
+            generated_by=actor if getattr(actor, "pk", None) else None,
+        )
+        PromisePerson.objects.filter(pk__in=[p.pk for p in people]).update(
+            publicity=publicity, publicity_state=PromisePublicity.STATE_NONE
+        )
+        _audit(
+            application=None,
+            actor=actor,
+            action=AuditLog.ACTION_PUBLICITY_GENERATE,
+            object_type=AuditLog.OBJECT_PUBLICITY,
+            object_id=publicity.id,
+            to_state=PromisePublicity.STATE_NONE,
+            basis=batch_no,
+            detail={"科目": kmm, "类别": category, "人数": len(people)},
+            ip=ip,
+        )
+        created.append(publicity)
+    return created
+
+
+@transaction.atomic
+def start_publicity(publicity: PromisePublicity, *, actor, ip: str = "") -> PromisePublicity:
+    """未公示 → 公示期（人工点，不判断天数）。"""
+    if publicity.state != PromisePublicity.STATE_NONE:
+        raise ValidationError("只有「未公示」的名单可以开始公示")
+    publicity.state = PromisePublicity.STATE_PERIOD
+    publicity.started_at = timezone.now()
+    publicity.save(update_fields=["state", "started_at"])
+    publicity.persons.update(publicity_state=PromisePublicity.STATE_PERIOD)
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PUBLICITY_START,
+        object_type=AuditLog.OBJECT_PUBLICITY,
+        object_id=publicity.id,
+        from_state=PromisePublicity.STATE_NONE,
+        to_state=PromisePublicity.STATE_PERIOD,
+        basis=publicity.batch_no,
+        ip=ip,
+    )
+    return publicity
+
+
+@transaction.atomic
+def confirm_publicity(
+    publicity: PromisePublicity, *, actor, basis: str = "", ip: str = ""
+) -> PromisePublicity:
+    """公示期 → 已公示（人工确认），并同步报名单的公示状态。"""
+    if publicity.state != PromisePublicity.STATE_PERIOD:
+        raise ValidationError("先点「开始公示」，再点「公示确认」")
+    publicity.state = PromisePublicity.STATE_PUBLISHED
+    publicity.confirmed_by = actor if getattr(actor, "pk", None) else None
+    publicity.confirmed_at = timezone.now()
+    publicity.save(update_fields=["state", "confirmed_by", "confirmed_at"])
+    publicity.persons.update(publicity_state=PromisePublicity.STATE_PUBLISHED)
+
+    # 与已有报名链衔接：把公示结果写回 enroll_application 的公示位
+    for person in publicity.persons.select_related("application"):
+        application = person.application
+        if application is None:
+            continue
+        from_state = application.publicity_state
+        application.publicity_state = Application.PUBLICITY_PUBLISHED
+        application.publicity_batch = publicity.batch_no
+        application.save(update_fields=["publicity_state", "publicity_batch", "updated_at"])
+        _audit(
+            application=application,
+            actor=actor,
+            action=AuditLog.ACTION_PUBLICITY_CONFIRM,
+            object_type=AuditLog.OBJECT_PUBLICITY,
+            object_id=publicity.id,
+            from_state=from_state,
+            to_state=Application.PUBLICITY_PUBLISHED,
+            basis=(basis or publicity.batch_no)[:200],
+            detail={"公示批次": publicity.batch_no, "承诺类别": person.category},
+            ip=ip,
+        )
+
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PUBLICITY_CONFIRM,
+        object_type=AuditLog.OBJECT_PUBLICITY,
+        object_id=publicity.id,
+        from_state=PromisePublicity.STATE_PERIOD,
+        to_state=PromisePublicity.STATE_PUBLISHED,
+        basis=(basis or publicity.batch_no)[:200],
+        detail={"人数": publicity.person_count},
+        ip=ip,
+    )
+    return publicity
+
+
+def build_publicity_workbook(publicity: PromisePublicity) -> bytes:
+    """导出公示名单为 xlsx（openpyxl，表头照「姓名/身份证/单位/科目/类别/公示状态」）。"""
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "承诺人员公示"
+    sheet.append(["序号", "姓名", "身份证号", "单位名称", "科目", "承诺类别", "公示状态"])
+    for index, person in enumerate(publicity.persons.order_by("category", "xm"), start=1):
+        sheet.append(
+            [
+                index,
+                person.xm,
+                person.sfzhm,
+                person.dwm,
+                person.kmm,
+                f"{person.kmm}{person.category}",
+                person.get_publicity_state_display(),
+            ]
+        )
+    for column, width in {"A": 6, "B": 12, "C": 22, "D": 36, "E": 20, "F": 20, "G": 12}.items():
+        sheet.column_dimensions[column].width = width
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+@transaction.atomic
+def mark_publicity_exported(
+    publicity: PromisePublicity, *, actor, ip: str = ""
+) -> PromisePublicity:
+    """导出动作留痕（导出次数 + 审计），名单本身不改。"""
+    PromisePublicity.objects.filter(pk=publicity.pk).update(
+        export_count=publicity.export_count + 1
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_PUBLICITY_EXPORT,
+        object_type=AuditLog.OBJECT_PUBLICITY,
+        object_id=publicity.id,
+        basis=publicity.batch_no,
+        detail={"人数": publicity.person_count},
+        ip=ip,
+    )
+    return publicity

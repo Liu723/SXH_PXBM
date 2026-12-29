@@ -20,12 +20,23 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from . import services
-from .forms import ApplicationForm, ClassForm, ExamPlanForm, MaterialForm, PhotoForm
+from .forms import (
+    ApplicationForm,
+    ClassForm,
+    ExamPlanForm,
+    MaterialForm,
+    PhotoForm,
+    PromiseForm,
+    PromiseMaterialForm,
+)
 from .models import (
     Application,
+    AuditLog,
     ExamPlan,
     KsglKscjPxz,
     Material,
+    PromiseApplication,
+    PromisePublicity,
     PxbmBatch,
     PxbmClass,
     PxbmPhoto,
@@ -611,3 +622,309 @@ def score_record(request, pk: str):
     else:
         messages.success(request, "成绩已录入")
     return redirect("enrollment:exam-detail", pk=plan.id)
+
+
+# ---------------------------------------------------------------------------
+# 实操承诺申请（M4 第三段）
+# ---------------------------------------------------------------------------
+def _org_promise(request, pk: str) -> PromiseApplication:
+    unit = services.require_unit(request.user)
+    promise = get_object_or_404(PromiseApplication.objects.select_related("batch"), pk=pk)
+    if promise.dwid != unit.dwid:
+        raise Http404("承诺申请不存在")
+    return promise
+
+
+def _readable_promise(request, pk: str) -> PromiseApplication:
+    if services.is_association(request.user):
+        return get_object_or_404(PromiseApplication.objects.select_related("batch"), pk=pk)
+    return _org_promise(request, pk)
+
+
+@login_required
+def promise_list(request):
+    unit = services.require_unit(request.user)
+    rows = (
+        PromiseApplication.objects.filter(dwid=unit.dwid)
+        .select_related("batch")
+        .order_by("-created_at")
+    )
+    publicities = (
+        PromisePublicity.objects.filter(persons__promise__dwid=unit.dwid)
+        .distinct()
+        .order_by("-generated_at")
+    )
+    return render(
+        request,
+        "enrollment/promise_list.html",
+        {"unit": unit, "rows": rows, "publicities": publicities, "association": False},
+    )
+
+
+@login_required
+def promise_create(request):
+    unit = services.require_unit(request.user)
+    batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
+    if not batches:
+        messages.error(request, "还没有可用的报名批次，请先让协会在后台建立「培训报名年」")
+        return redirect("enrollment:promise-list")
+
+    batch_id = request.POST.get("batch_id") or request.GET.get("batch_id") or batches[0].id
+    batch = get_object_or_404(PxbmBatch, pk=batch_id)
+    form = PromiseForm(
+        request.POST or None,
+        initial={"category": services.default_promise_category(dwid=unit.dwid)},
+    )
+    if request.method == "POST" and form.is_valid():
+        payload = form.as_payload()
+        ids_a = request.POST.getlist("ids_a")
+        ids_b = request.POST.getlist("ids_b")
+        if payload["category"] == PromiseApplication.CATEGORY_A and ids_b:
+            form.add_error(None, "承诺类别为 A 类，只能在 A 类列勾选人员")
+        elif payload["category"] == PromiseApplication.CATEGORY_B and ids_a:
+            form.add_error(None, "承诺类别为 B 类，只能在 B 类列勾选人员")
+        else:
+            persons = [(pk, PromiseApplication.CATEGORY_A) for pk in ids_a]
+            persons += [(pk, PromiseApplication.CATEGORY_B) for pk in ids_b]
+            try:
+                promise = services.create_promise(
+                    actor=request.user,
+                    batch=batch,
+                    persons=persons,
+                    ip=_ip(request),
+                    **payload,
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc)
+            else:
+                messages.success(request, "承诺申请已保存为草稿，上传承诺材料后提交")
+                return redirect("enrollment:promise-detail", pk=promise.id)
+
+    return render(
+        request,
+        "enrollment/promise_form.html",
+        {
+            "form": form,
+            "unit": unit,
+            "batches": batches,
+            "batch": batch,
+            "candidates": services.promise_candidates(batch=batch, dwid=unit.dwid),
+            "association": False,
+        },
+    )
+
+
+@login_required
+def promise_detail(request, pk: str):
+    promise = _readable_promise(request, pk)
+    association = services.is_association(request.user)
+    return render(
+        request,
+        "enrollment/promise_detail.html",
+        {
+            "promise": promise,
+            "association": association,
+            "persons": promise.persons.order_by("category", "xm"),
+            "materials": promise.materials.order_by("uploaded_at"),
+            "publicities": PromisePublicity.objects.filter(persons__promise=promise).distinct(),
+            "audits": AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_PROMISE, object_id=promise.id
+            ).order_by("-created_at")[:30],
+            "can_edit": promise.state in services.PROMISE_EDITABLE_STATES,
+            "back_url": (
+                reverse("enrollment:promise-review-list")
+                if association
+                else reverse("enrollment:promise-list")
+            ),
+        },
+    )
+
+
+@login_required
+@require_POST
+def promise_submit(request, pk: str):
+    promise = _org_promise(request, pk)
+    try:
+        services.submit_promise(promise, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "承诺申请已提交，等待协会审批")
+    return redirect("enrollment:promise-detail", pk=promise.id)
+
+
+@login_required
+@require_POST
+def promise_material_upload(request, pk: str):
+    promise = _org_promise(request, pk)
+    form = PromiseMaterialForm(request.POST, request.FILES)
+    if not form.is_valid():
+        messages.error(request, "请选择承诺材料文件")
+        return redirect("enrollment:promise-detail", pk=promise.id)
+    try:
+        services.add_promise_material(
+            promise,
+            actor=request.user,
+            upload=form.cleaned_data["file"],
+            note=form.cleaned_data.get("note", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "承诺材料已上传")
+    return redirect("enrollment:promise-detail", pk=promise.id)
+
+
+@login_required
+def promise_material_file(request, pk: str, mid: str):
+    promise = _readable_promise(request, pk)
+    material = get_object_or_404(promise.materials, pk=mid)
+    path = Path(settings.MEDIA_ROOT) / material.object_key
+    if not path.exists():
+        raise Http404("承诺材料文件不存在")
+    return FileResponse(
+        path.open("rb"),
+        as_attachment=True,
+        filename=material.file_name,
+        content_type=_sniff_mime(b"", material.file_name),
+    )
+
+
+@login_required
+def promise_review_list(request):
+    _association_only(request)
+    state = request.GET.get("state") or PromiseApplication.STATE_SUBMITTED
+    queryset = PromiseApplication.objects.select_related("batch").order_by("-updated_at")
+    if state != "all":
+        queryset = queryset.filter(state=state)
+    return render(
+        request,
+        "enrollment/promise_review_list.html",
+        {"rows": queryset[:200], "state": state, "states": PromiseApplication.STATE_CHOICES},
+    )
+
+
+@login_required
+@require_POST
+def promise_decide(request, pk: str):
+    _association_only(request)
+    promise = get_object_or_404(PromiseApplication, pk=pk)
+    decision = request.POST.get("decision")
+    basis = request.POST.get("basis", "")
+    try:
+        if decision == "approve":
+            services.approve_promise(promise, actor=request.user, basis=basis, ip=_ip(request))
+            messages.success(request, "承诺申请已审批通过")
+        elif decision == "return":
+            services.return_promise(
+                promise,
+                actor=request.user,
+                reason=request.POST.get("reason", ""),
+                basis=basis,
+                ip=_ip(request),
+            )
+            messages.success(request, "承诺申请已退回机构整改")
+        else:
+            messages.error(request, "未知的审批动作")
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    return redirect("enrollment:promise-detail", pk=promise.id)
+
+
+# ---------------------------------------------------------------------------
+# 承诺人员公示（生成 → 开始公示 → 公示确认 → 导出）
+# ---------------------------------------------------------------------------
+@login_required
+def publicity_list(request):
+    _association_only(request)
+    batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
+    rows = PromisePublicity.objects.select_related("batch").order_by("-generated_at")[:200]
+    return render(
+        request,
+        "enrollment/publicities.html",
+        {"rows": rows, "batches": batches, "states": PromisePublicity.STATE_CHOICES},
+    )
+
+
+@login_required
+@require_POST
+def publicity_generate(request):
+    _association_only(request)
+    batch = get_object_or_404(PxbmBatch, pk=request.POST.get("batch_id") or "")
+    try:
+        created = services.generate_publicity(
+            actor=request.user, batch=batch, note=request.POST.get("note", ""), ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        numbers = "、".join(item.batch_no for item in created)
+        messages.success(request, f"已生成 {len(created)} 份公示名单：{numbers}")
+    return redirect("enrollment:publicity-list")
+
+
+@login_required
+def publicity_detail(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(
+        PromisePublicity.objects.select_related("batch"), pk=pk
+    )
+    return render(
+        request,
+        "enrollment/publicity_detail.html",
+        {
+            "publicity": publicity,
+            "persons": publicity.persons.order_by("category", "xm"),
+            "audits": AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_PUBLICITY, object_id=publicity.id
+            ).order_by("-created_at")[:30],
+        },
+    )
+
+
+@login_required
+@require_POST
+def publicity_start(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(PromisePublicity, pk=pk)
+    try:
+        services.start_publicity(publicity, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "已进入公示期（系统不卡天数，公示确认由工作人员人工点击）")
+    return redirect("enrollment:publicity-detail", pk=publicity.id)
+
+
+@login_required
+@require_POST
+def publicity_confirm(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(PromisePublicity, pk=pk)
+    try:
+        services.confirm_publicity(
+            publicity,
+            actor=request.user,
+            basis=request.POST.get("basis", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "公示已确认，报名单公示状态同步为「已公示」")
+    return redirect("enrollment:publicity-detail", pk=publicity.id)
+
+
+@login_required
+def publicity_export(request, pk: str):
+    _association_only(request)
+    publicity = get_object_or_404(PromisePublicity, pk=pk)
+    content = services.build_publicity_workbook(publicity)
+    services.mark_publicity_exported(publicity, actor=request.user, ip=_ip(request))
+    response = HttpResponse(
+        content,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = f'attachment; filename="publicity-{publicity.batch_no}.xlsx"'
+    return response

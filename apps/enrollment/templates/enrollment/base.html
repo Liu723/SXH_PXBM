@@ -53,6 +53,10 @@
     .badge-submitted { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
     .badge-returned { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
     .badge-approved { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
+    .badge-none { color: var(--muted); }
+    .badge-period { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
+    .badge-published { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
+    .badge-withdrawn { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
     .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; font-size: 13px; }
     .kv dt { color: var(--muted); }
     .kv dd { margin: 0; }
@@ -72,9 +76,12 @@
       <a href="{% url 'enrollment:review-list' %}">待审列表</a>
       <a href="{% url 'enrollment:class-list' %}">培训班级</a>
       <a href="{% url 'enrollment:exam-list' %}">考试计划</a>
+      <a href="{% url 'enrollment:promise-review-list' %}">承诺审批</a>
+      <a href="{% url 'enrollment:publicity-list' %}">公示管理</a>
     {% else %}
       <a href="{% url 'enrollment:my-list' %}">我的报名</a>
       <a href="{% url 'enrollment:create' %}">新建报名</a>
+      <a href="{% url 'enrollment:promise-list' %}">实操承诺</a>
     {% endif %}
     <span class="muted" style="color:#cbd5e1">{{ user.username }}</span>
   </div>
