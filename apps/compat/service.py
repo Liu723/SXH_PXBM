@@ -76,6 +76,11 @@ class SgzData(ServiceBase):
             return build_empty_inner_xml()
 
         person = _safe(yida_adapter.fetch_person, sfzhm) or {}
+        # 有报名信息但手机号为空 → 老报文给空元素 `<mtel></mtel>`（G11 实采证据）；
+        # 连报名信息都查不到才退回半角减号（G01 口径）
+        mtel = person.get("mtel")
+        if mtel is None:
+            mtel = "" if person else "-"
         return build_pxz_xml(
             fields=[
                 ("dwm", cert.get("dwm")),
@@ -84,7 +89,7 @@ class SgzData(ServiceBase):
                 ("fzrq", _issue_date(cert.get("fzrq_ts"))),
                 ("xm", cert.get("xm")),
                 ("sfzhm", (sfzhm or "").strip()),
-                ("mtel", person.get("mtel", "-")),
+                ("mtel", mtel),
             ]
         )
 

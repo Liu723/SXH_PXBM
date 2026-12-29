@@ -1,12 +1,11 @@
 """M3 golden 回归测试：契约层 + 逐字比对。
 
-golden 来源：`apps/compat/tests/golden/g01..g10`。其中 G01/G02/G05/G06/G07/G09 已于
+golden 来源：`apps/compat/tests/golden/g01..g11`。其中 G01/G02/G04/G05/G06/G07/G09/G11 已于
 2026-12-29 从**线上老服务**实采真实回包重建（人名/身份证/手机号为真实值，仅本地保存，
-禁止入库）；G03/G08/G10 为口径样例；G04（双撤证整段跳过）在老库 3 万余条合格证里
-未扫到实例，保持占位并显式标注缺口。
+禁止入库）；G03/G08/G10 为口径样例。
 
 - 全部用例校验「外层 escape + 内层可 GBK 解码 + 根元素/结果码合法」；
-- 逐字比对跑除 G04 以外的 9 组：manPxz 用 golden 里的 `adapter_stub`（真实宜搭子表行）
+- 逐字比对跑全部 11 组：manPxz 用 golden 里的 `adapter_stub`（真实宜搭子表行）
   回放数据源；列表类用适配器回放 golden 里的 man 行，不连库、不联网。
 """
 
@@ -50,8 +49,8 @@ METHOD_ARGS = {
     "getMansByPageIndex": {"userid": TEST_USER, "password": TEST_PASSWORD, "pageIndex": "1"},
 }
 
-# 已用真实数据回放、可做逐字比对的用例（10/10）
-WIRED_CASES = {"G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10"}
+# 已用真实数据回放、可做逐字比对的用例（11/11）
+WIRED_CASES = {"G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11"}
 # 无缺口：G04 已用线上真实样本（三科目 A/B 全部撤证 → kms 整段不输出）替换占位
 PENDING_CASES: set[str] = set()
 
@@ -126,7 +125,7 @@ class SoapContractGoldenTest(SimpleTestCase):
 
     def test_golden_set_present(self):
         cases = load_cases()
-        self.assertEqual(len(cases), 10, "golden 应为 10 组（g01..g10）")
+        self.assertEqual(len(cases), 11, "golden 应为 11 组（g01..g11）")
 
     def test_outer_escape_and_inner_gbk(self):
         patchers = mock_adapters()
@@ -191,7 +190,7 @@ class SoapContractGoldenTest(SimpleTestCase):
                 ),
             ]
 
-        for case_id in ("G01", "G02", "G03", "G04", "G05", "G06", "G07"):
+        for case_id in ("G01", "G02", "G03", "G04", "G05", "G06", "G07", "G11"):
             run(case_id, *yida_stub(case_id))
         # G08：单位不存在
         run("G08", mock.patch.object(legacy_adapter, "list_mans_by_dwm", return_value=[]))
@@ -364,6 +363,15 @@ class CompatRulesTest(SimpleTestCase):
         order = ["<dwm>", "<pxzbh>", "<kms>", "<km_type>", "<km_status>", "<km_name>", "<fzrq>", "<xm>", "<sfzhm>", "<mtel>"]
         positions = [xml_text.index(tag) for tag in order]
         self.assertEqual(positions, sorted(positions), "manPxz 字段顺序必须与 golden 一致")
+
+        # 空 mtel 必须是空元素（G11 实采：`<mtel></mtel>`），不能渲染成 None
+        empty_mtel = build_pxz_xml(
+            fields=[("dwm", "某单位"), ("pxzbh", "浙质检000002"), ("kms", []),
+                    ("fzrq", "2023-02-13"), ("xm", "张××"), ("sfzhm", "330106********1234"),
+                    ("mtel", "")]
+        )
+        self.assertIn("<mtel></mtel>", empty_mtel)
+        self.assertNotIn("<mtel>None</mtel>", empty_mtel)
 
         empty_kms = build_pxz_xml(fields=[("kms", [])])
         self.assertNotIn("<kms", empty_kms)

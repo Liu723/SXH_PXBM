@@ -761,6 +761,7 @@ PDF：`cert_pdf.active_subjects()` 只取 `kind ∈ {cert, renew}` 的当代科�
 | manPxz 回包是否过滤「主体结构及装饰装修（室内环境）」 | 原始回包 `_legacy_tmp/m3_capture/g02.response.xml`（内层 1261 字节）、`g07.response.xml`（内层 804 字节）里**都有**该科目（G02 `km_status=未考核`，G07 `非承诺制` `-`） | **不过滤**，原样输出；`kms.py` 不再删这一行 |
 | `（主体结构）` 是否改名 | golden 的宜搭原始行是 `主体结构及装饰装修（主体结构）`，实采回包是 `主体结构及装饰装修` | **改名成立**，且在这个接口内完成 |
 | 改名是不是字符串截断 | 现有语料里只有完整名；实现改为**完整科目名比对**，`…（主体结构）改造` 之类前缀相同的名字原样输出 | 不是截断 |
+| 空 `mtel` 输出什么 | 实采 G11（杨晓楚）回包是 `<mtel></mtel>`（宜搭报名信息里手机号为空串） | 输出**空元素**；只有连报名信息都查不到才退回半角减号 `-`（G01 口径）。`service.py` 已按此修正 |
 
 另外确认「过滤」并不发生在别处：`apps/enrollment/cert_pdf.py` 只有 `SPECIAL_A/SPECIAL_B`
 把「室内环境 / 主体结构」两类单独排到证书最上面（`process_certificate_array`），是排版顺序，**不删科目**；
@@ -770,8 +771,12 @@ golden 修正说明：上一轮为迁就代码改动删过 G02/G07 的室内环�
 用 `_legacy_tmp/m3_build_golden.py` 的同一取数口径（`<manPxzAndKmsInfoResult>` 原文，GBK 可还原）
 从 `m3_capture/g02.response.xml` / `g07.response.xml` 重新写回，`notes` 里的临时说明也已清掉。
 
+新增 **G11**（2026-12-29 线上实采，杨晓楚 330411199109085852）：非承诺制 5 个科目（含「主体结构及装饰装修（室内环境）」）、
+承诺制 2 个科目已考核（地基基础 / 钢结构）、`（主体结构）` 已输出大类名、`<mtel></mtel>` 空元素，
+逐字比对已跑通；语料同样只落 `_legacy_tmp/m3_capture` 与本地 golden（不入库）。
+
 `test_kms_keeps_indoor_env_and_renames_parent_structure` 守住三条：室内环境原样输出、
-`（主体结构）` 改名、仅前缀相同的名字不截断。
+`（主体结构）` 改名、仅前缀相同的名字不截断；`test_pxz_builder_rules` 补了空 `mtel` 必须是空元素的断言。
 
 ### 演练实测（第三轮返工后，演练库 `sxh_pxbm_rehearsal`）
 
