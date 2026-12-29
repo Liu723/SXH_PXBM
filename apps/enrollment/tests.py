@@ -9,15 +9,22 @@ from __future__ import annotations
 import shutil
 import tempfile
 from datetime import date
+from urllib.parse import unquote
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from . import services
 from .models import (
     Application,
     AuditLog,
+    Certificate,
+    CertificateChange,
+    CertificateNumberLedger,
+    CertificateSubject,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -884,3 +891,273 @@ class PromiseAndPublicityTests(TestCase):
             reverse("enrollment:publicity-generate"), {"batch_id": self.batch.id}, follow=True
         )
         self.assertContains(resp, "没有待公示的承诺人员")
+
+
+class CertificateTests(TestCase):
+    """M5：三种编号场景（首证取号 / 增科沿用 / 换证沿用）+ 取号唯一 + 对外接口。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.batch = PxbmBatch.objects.create(id="batch-c1", yyyy="2026", djc="03")
+        cls.org_user = User.objects.create_user("org-c", password="pw-org")
+        UnitAccount.objects.create(
+            user=cls.org_user, dwid="dw-c1", dwm="证书检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.assoc = User.objects.create_user("assoc-c", password="pw-assoc", is_staff=True)
+
+    def setUp(self):
+        self.client.force_login(self.assoc)
+
+    # -- helpers ---------------------------------------------------------
+    def _application(self, *, name, sfzhm, km_code="01", kmm="材料检测"):
+        pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            mid=self.batch.id,
+            yyyy="2026",
+            djc="03",
+            u_id=new_id(),
+            xm=name,
+            xb="男",
+            sfzhm=sfzhm,
+            km_code=km_code,
+            kmm=kmm,
+            dwid="dw-c1",
+            dwm="证书检测有限公司",
+            area_code="01",
+            area_name="杭州",
+            zt=PxbmRegistration.ZT_APPROVED,
+        )
+        return Application.objects.create(
+            pxbm=pxbm, batch=self.batch, state=Application.STATE_APPROVED
+        )
+
+    def _publicity(self, people, *, km_code="01", kmm="材料检测", category="A", batch_no=""):
+        """直接造一份「已公示」名单，省掉承诺审批链（那部分由上一组测试覆盖）。"""
+        promise = PromiseApplication.objects.create(
+            batch=self.batch,
+            yyyy="2026",
+            djc="03",
+            dwid="dw-c1",
+            dwm="证书检测有限公司",
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=PromiseApplication.STATE_APPROVED,
+        )
+        publicity = PromisePublicity.objects.create(
+            batch_no=batch_no or f"GS202603-{km_code}{category}-01",
+            batch=self.batch,
+            yyyy="2026",
+            djc="03",
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=PromisePublicity.STATE_NONE,
+            person_count=len(people),
+        )
+        for name, sfzhm in people:
+            application = self._application(name=name, sfzhm=sfzhm, km_code=km_code, kmm=kmm)
+            PromisePerson.objects.create(
+                promise=promise,
+                application=application,
+                xm=name,
+                sfzhm=sfzhm,
+                dwid="dw-c1",
+                dwm="证书检测有限公司",
+                km_code=km_code,
+                kmm=kmm,
+                category=category,
+                publicity=publicity,
+                publicity_state=PromisePublicity.STATE_NONE,
+            )
+        services.start_publicity(publicity, actor=self.assoc)
+        services.confirm_publicity(publicity, actor=self.assoc)
+        return publicity
+
+    def _pre_issue(self, publicity):
+        return self.client.post(
+            reverse("enrollment:cert-pre-issue"),
+            {"publicity_id": publicity.id},
+            follow=True,
+        )
+
+    # -- 场景 1：首次发证按台账最大 +1 取号 -------------------------------
+    @override_settings(CERT_HGZ_INITIAL=1000, CERT_HGZ_WIDTH=6)
+    def test_first_issue_allocates_max_plus_one(self):
+        publicity = self._publicity(
+            [("王一", "330101198001011230"), ("李二", "330101198203041234")]
+        )
+        resp = self._pre_issue(publicity)
+        self.assertContains(resp, "预发证完成")
+
+        codes = list(Certificate.objects.order_by("hgz_no").values_list("hgz_no", flat=True))
+        self.assertEqual(codes, ["浙质检001001", "浙质检001002"])
+        ledger = CertificateNumberLedger.objects.get(series=CertificateNumberLedger.SERIES_HGZ)
+        self.assertEqual(ledger.current, 1002)
+        self.assertEqual(
+            CertificateSubject.objects.filter(state=CertificateSubject.STATE_PRE_ISSUED).count(), 2
+        )
+
+        # 再点一次预发证：幂等，不重复取号
+        resp = self._pre_issue(publicity)
+        self.assertContains(resp, "跳过 2 条")
+        self.assertEqual(CertificateNumberLedger.objects.get().current, 1002)
+        self.assertEqual(Certificate.objects.count(), 2)
+
+        # 一键发证：待发证 → 已发证，并回填报名单
+        resp = self.client.post(
+            reverse("enrollment:cert-issue"), {"publicity_id": publicity.id}, follow=True
+        )
+        self.assertContains(resp, "一键发证完成")
+        self.assertEqual(
+            CertificateSubject.objects.filter(state=CertificateSubject.STATE_ISSUED).count(), 2
+        )
+        for cert in Certificate.objects.all():
+            self.assertIsNotNone(cert.first_issued_at)
+        for application in Application.objects.all():
+            self.assertEqual(application.cert_state, Application.CERT_ISSUED)
+            self.assertTrue(application.cert_no.startswith("浙质检"))
+
+        actions = set(AuditLog.objects.values_list("action", flat=True))
+        self.assertIn(AuditLog.ACTION_CERT_NUMBER, actions)
+        self.assertIn(AuditLog.ACTION_CERT_PRE_ISSUE, actions)
+        self.assertIn(AuditLog.ACTION_CERT_ISSUE, actions)
+
+    # -- 场景 2：已有证书再发新科目属增科，不换号 -------------------------
+    @override_settings(CERT_HGZ_INITIAL=2000, CERT_HGZ_WIDTH=6)
+    def test_add_subject_reuses_number(self):
+        first = self._publicity([("王一", ID_MALE_1980)], km_code="01", kmm="材料检测")
+        self._pre_issue(first)
+        cert = Certificate.objects.get()
+        self.assertEqual(cert.hgz_no, "浙质检002001")
+        self.assertEqual(cert.subjects.count(), 1)
+
+        second = self._publicity(
+            [("王一", ID_MALE_1980)], km_code="02", kmm="主体结构", batch_no="GS202603-02A-01"
+        )
+        resp = self._pre_issue(second)
+        self.assertContains(resp, "新增科目 1")
+
+        cert.refresh_from_db()
+        self.assertEqual(cert.hgz_no, "浙质检002001")  # 编号不变
+        self.assertEqual(Certificate.objects.count(), 1)
+        self.assertEqual(cert.subjects.count(), 2)
+        self.assertEqual(CertificateNumberLedger.objects.get().current, 2001)  # 没有第二次取号
+        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_ADD_SUBJECT)
+        self.assertIn("主体结构", change.content)
+        self.assertEqual(change.certificate_id, cert.id)
+
+    # -- 场景 3：继续教育换证沿用编号与版本 -------------------------------
+    @override_settings(CERT_HGZ_INITIAL=3000, CERT_HGZ_WIDTH=6)
+    def test_renew_keeps_number_and_version(self):
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        self._pre_issue(publicity)
+        self.client.post(reverse("enrollment:cert-issue"), {"publicity_id": publicity.id})
+        cert = Certificate.objects.get()
+        old_no, old_version = cert.hgz_no, cert.version
+        ledger_after_issue = CertificateNumberLedger.objects.get().current
+
+        resp = self.client.post(
+            reverse("enrollment:cert-renew"),
+            {"id_no": ID_MALE_1980, "edu_major": "主体结构工程现场检测"},
+            follow=True,
+        )
+        self.assertContains(resp, "换证完成")
+
+        cert.refresh_from_db()
+        self.assertEqual(cert.hgz_no, old_no)
+        self.assertEqual(cert.version, old_version)
+        self.assertEqual(cert.renew_count, 1)
+        self.assertEqual(CertificateNumberLedger.objects.get().current, ledger_after_issue)
+        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_RENEW)
+        self.assertEqual(change.edu_major, "主体结构工程现场检测")
+        self.assertIn(old_no, change.content)
+        self.assertIn(AuditLog.ACTION_CERT_RENEW, set(AuditLog.objects.values_list("action", flat=True)))
+
+        # 没证的人不能换证
+        resp = self.client.post(
+            reverse("enrollment:cert-renew"), {"id_no": "330101199901011234"}, follow=True
+        )
+        self.assertContains(resp, "还没有证书")
+        self.assertEqual(Certificate.objects.count(), 1)
+
+    # -- 前置校验与权限 ---------------------------------------------------
+    def test_pre_issue_requires_published_publicity(self):
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        PromisePublicity.objects.filter(pk=publicity.pk).update(
+            state=PromisePublicity.STATE_NONE
+        )
+        resp = self._pre_issue(publicity)
+        self.assertContains(resp, "请先完成公示确认")
+        self.assertFalse(Certificate.objects.exists())
+
+    def test_org_cannot_open_cert_desk(self):
+        self.client.force_login(self.org_user)
+        self.assertEqual(self.client.get(reverse("enrollment:cert-list")).status_code, 403)
+        self.assertEqual(
+            self.client.post(reverse("enrollment:cert-issue"), {}).status_code, 403
+        )
+
+    # -- 取号：事务内递增 + 唯一约束 --------------------------------------
+    @override_settings(CERT_HGZ_INITIAL=7, CERT_HGZ_WIDTH=6)
+    def test_number_ledger_increments_and_is_unique(self):
+        self.assertEqual(services.next_hgz_no(), "浙质检000008")
+        self.assertEqual(services.next_hgz_no(), "浙质检000009")
+        self.assertEqual(CertificateNumberLedger.objects.get().current, 9)
+
+        Certificate.objects.create(
+            sfzhm="330101199001011234", xm="重复一", hgz_no="浙质检000009"
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Certificate.objects.create(
+                    sfzhm="330101199001011235", xm="重复二", hgz_no="浙质检000009"
+                )
+
+    # -- 对外接口（路径与口径照老系统）------------------------------------
+    @override_settings(CERT_HGZ_INITIAL=5000, CERT_HGZ_WIDTH=6)
+    def test_gen_single_certificate_api(self):
+        # 缺参数 → 400 分支，HTTP 状态仍是 200（老口径）
+        resp = self.client.get("/api/v1/association/gen_single_certificate")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["code"], 400)
+
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        self._pre_issue(publicity)
+        cert = Certificate.objects.get()
+
+        # 接口不需要登录
+        self.client.logout()
+        resp = self.client.get(
+            "/api/v1/association/gen_single_certificate", {"id_no": ID_MALE_1980}
+        )
+        payload = resp.json()
+        self.assertEqual(payload["code"], 200)
+        # 中文编号在 URL 里按百分号编码，解码后比对
+        self.assertIn(cert.hgz_no, unquote(payload["data"]))
+        self.assertEqual(
+            CertificateSubject.objects.filter(state=CertificateSubject.STATE_ISSUED).count(), 1
+        )
+
+        # 幂等：再调一次不报错
+        resp = self.client.get(
+            "/api/v1/association/gen_single_certificate", {"id_no": ID_MALE_1980}
+        )
+        self.assertEqual(resp.json()["code"], 200)
+
+        # 未登记的身份证 → 400
+        resp = self.client.get(
+            "/api/v1/association/gen_single_certificate", {"id_no": "330101199901011234"}
+        )
+        self.assertEqual(resp.json()["code"], 400)
+
+    def test_verify_page_is_public(self):
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        self._pre_issue(publicity)
+        cert = Certificate.objects.get()
+
+        self.client.logout()
+        resp = self.client.get(reverse("enrollment:cert-verify", args=[cert.hgz_no]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, cert.hgz_no)
+        self.assertContains(resp, "变更记录汇总")

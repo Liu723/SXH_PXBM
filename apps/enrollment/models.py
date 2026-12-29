@@ -496,6 +496,11 @@ class AuditLog(models.Model):
     ACTION_PUBLICITY_START = "publicity_start"
     ACTION_PUBLICITY_CONFIRM = "publicity_confirm"
     ACTION_PUBLICITY_EXPORT = "publicity_export"
+    ACTION_CERT_PRE_ISSUE = "cert_pre_issue"
+    ACTION_CERT_ISSUE = "cert_issue"
+    ACTION_CERT_RENEW = "cert_renew"
+    ACTION_CERT_CHANGE = "cert_change"
+    ACTION_CERT_NUMBER = "cert_number"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -522,6 +527,11 @@ class AuditLog(models.Model):
         (ACTION_PUBLICITY_START, "开始公示"),
         (ACTION_PUBLICITY_CONFIRM, "公示确认"),
         (ACTION_PUBLICITY_EXPORT, "导出公示名单"),
+        (ACTION_CERT_PRE_ISSUE, "证书预发"),
+        (ACTION_CERT_ISSUE, "证书发放"),
+        (ACTION_CERT_RENEW, "继续教育换证"),
+        (ACTION_CERT_CHANGE, "证书变更"),
+        (ACTION_CERT_NUMBER, "证书编号取号"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -531,6 +541,8 @@ class AuditLog(models.Model):
     OBJECT_EXAM_PLAN = "exam_plan"
     OBJECT_PROMISE = "promise"
     OBJECT_PUBLICITY = "publicity"
+    OBJECT_CERTIFICATE = "certificate"
+    OBJECT_CERT_CHANGE = "cert_change"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
@@ -539,6 +551,8 @@ class AuditLog(models.Model):
         (OBJECT_EXAM_PLAN, "考试计划"),
         (OBJECT_PROMISE, "承诺申请"),
         (OBJECT_PUBLICITY, "公示名单"),
+        (OBJECT_CERTIFICATE, "证书"),
+        (OBJECT_CERT_CHANGE, "证书变更记录"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -1037,3 +1051,268 @@ class PromiseMaterial(models.Model):
 
     def __str__(self) -> str:
         return self.file_name
+
+
+# ---------------------------------------------------------------------------
+# 证书与编号（M5 发证与编号）
+#
+# 与老库的对照（2026-12-29 只读探针 `_legacy_tmp/probe_cert_ddl.py` 已核实）：
+# - `PXZ_INFO`（78 列）是「培训证」主表：`PXZZH` = 「浙质检 + 6 位流水」、
+#   `XH` = 流水，另有 `KMM1..KMM11` 十一个科目位 → 一人一证、科目最多 11 个；
+# - `HGZ_INFO`（27 列）是「合格证」但**按科目**存：`HGZ_BH` 是 9 位老编号
+#   （地区码 + 年度 + 科目码 + 4 位流水）、`ZT` 0 未申领 / 1 已申领；
+# - `MAN_KM`（15 列）人员-科目关系，`KM_FROM` 区分 sgz/hgz。
+#
+# 三张老表结构互相冲突（按人 vs 按科目、6 位 vs 9 位编号），无法 1:1 兼容，
+# 故在新域重建：主表按人（`Certificate`）、科目行（`CertificateSubject`）、
+# 变更记录（`CertificateChange`），外加取号台账（`CertificateNumberLedger`）。
+# 1:1 兼容层留到「数据迁移」段，届时按人聚合 `PXZ_INFO` 的 11 个科目位灌入。
+#
+# 两个编号的分工（口径见 README「证书编号」一节）：
+# - **合格证编号** `hgz_no`（老 Django `views.py` 取号、`get_certificate_info`
+#   与 SOAP `pxzbh` 都用它）= 新系统唯一对外编号，本段按「最大 +1」取号；
+# - **证书编号** `cert_no`（老 `PXZ_INFO.PXZZH`）= 历史回填序列，新系统不再取号，
+#   只在老证迁移时写入，换证与增科都原样沿用。
+# ---------------------------------------------------------------------------
+class CertificateNumberLedger(models.Model):
+    """编号台账：一条序列一行，取号必须在本行上加锁后 +1。
+
+    不靠 Redis 锁也不靠自增主键，只用数据库行锁（`select_for_update`）保证
+    并发下不重号——自增主键会在回滚时跳号，老系统的「最大 +1」口径也不允许跳号。
+    """
+
+    SERIES_HGZ = "hgz_no"
+
+    id = models.BigAutoField(primary_key=True)
+    series = models.CharField("序列名", max_length=32, unique=True)
+    prefix = models.CharField("前缀", max_length=16, blank=True, default="浙质检")
+    width = models.PositiveSmallIntegerField("流水位数", default=6)
+    current = models.PositiveIntegerField("当前流水号", default=0)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_cert_number_ledger"
+        verbose_name = "证书编号台账"
+        verbose_name_plural = "证书编号台账"
+
+    def __str__(self) -> str:
+        return f"{self.series} {self.current}"
+
+    def next_code(self) -> str:
+        """按老口径补零：前缀 + 当前流水（宽度不足左补 0）。"""
+        return f"{self.prefix}{self.current:0{self.width}d}"
+
+
+class Certificate(models.Model):
+    """证书主表：一人一张（按身份证唯一），科目明细在 `CertificateSubject`。
+
+    `state` 只区分「有效 / 已撤」，发证进度看科目行的 `pre_issued → issued`。
+    """
+
+    STATE_VALID = "valid"
+    STATE_REVOKED = "revoked"
+    STATE_CHOICES = [
+        (STATE_VALID, "有效"),
+        (STATE_REVOKED, "已撤证"),
+    ]
+
+    SOURCE_PUBLICITY = "publicity"
+    SOURCE_API = "api"
+    SOURCE_MANUAL = "manual"
+    SOURCE_LEGACY = "legacy"
+    SOURCE_CHOICES = [
+        (SOURCE_PUBLICITY, "公示后发证"),
+        (SOURCE_API, "按身份证触发"),
+        (SOURCE_MANUAL, "人工发证"),
+        (SOURCE_LEGACY, "老证迁移"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, unique=True)
+    dwid = models.CharField("单位ID", max_length=36, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
+    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    # 合格证编号：对外唯一编号（二维码、SOAP pxzbh、换证都认它）
+    hgz_no = models.CharField("合格证编号", max_length=32, unique=True)
+    # 证书编号：老证历史号（如 浙质检017945），新系统只沿用不取号
+    cert_no = models.CharField("证书编号", max_length=32, blank=True, default="")
+    version = models.PositiveSmallIntegerField("证书版本", default=1)
+    state = models.CharField(
+        "证书状态", max_length=16, choices=STATE_CHOICES, default=STATE_VALID
+    )
+    source = models.CharField(
+        "来源", max_length=16, choices=SOURCE_CHOICES, default=SOURCE_PUBLICITY
+    )
+    first_issued_at = models.DateTimeField("首次发证时间", null=True, blank=True)
+    renew_count = models.PositiveSmallIntegerField("换证次数", default=0)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_certificate"
+        verbose_name = "证书"
+        verbose_name_plural = "证书"
+        indexes = [
+            models.Index(fields=["xm"], name="idx_ecert_xm"),
+            models.Index(fields=["state"], name="idx_ecert_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.hgz_no}"
+
+
+class CertificateSubject(models.Model):
+    """证书科目行：一个人 × 一个科目 × 一个承诺类别一行。
+
+    与老 `PXZ_INFO.KMM1..11` 的位宽表等价，但按行存，科目数不再受 11 个限制。
+    `source` 记录这行怎么来的：首证 / 增科 / 换证 / 老证迁移。
+    """
+
+    STATE_PRE_ISSUED = "pre_issued"
+    STATE_ISSUED = "issued"
+    STATE_REVOKED = "revoked"
+    STATE_CHOICES = [
+        (STATE_PRE_ISSUED, "待发证"),
+        (STATE_ISSUED, "已发证"),
+        (STATE_REVOKED, "已撤销"),
+    ]
+
+    SOURCE_FIRST = "first"
+    SOURCE_ADD = "add"
+    SOURCE_RENEW = "renew"
+    SOURCE_LEGACY = "legacy"
+    SOURCE_CHOICES = [
+        (SOURCE_FIRST, "首次发证"),
+        (SOURCE_ADD, "增科"),
+        (SOURCE_RENEW, "换证"),
+        (SOURCE_LEGACY, "老证迁移"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    certificate = models.ForeignKey(
+        Certificate,
+        on_delete=models.CASCADE,
+        db_column="certificate_id",
+        related_name="subjects",
+        verbose_name="证书",
+    )
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="application_id",
+        related_name="cert_subjects",
+        verbose_name="报名记录",
+    )
+    km_code = models.CharField("科目代码", max_length=2, blank=True, default="")
+    kmm = models.CharField("科目名称", max_length=60, blank=True, default="")
+    category = models.CharField("承诺类别", max_length=2, blank=True, default="A")
+    state = models.CharField(
+        "发证状态", max_length=16, choices=STATE_CHOICES, default=STATE_PRE_ISSUED
+    )
+    source = models.CharField(
+        "来源", max_length=8, choices=SOURCE_CHOICES, default=SOURCE_FIRST
+    )
+    practical_result = models.CharField("实操考核", max_length=24, blank=True, default="")
+    issued_at = models.DateTimeField("发证时间", null=True, blank=True)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_certificate_subject"
+        verbose_name = "证书科目"
+        verbose_name_plural = "证书科目"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["certificate", "km_code", "category"], name="uniq_cert_subject"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["state"], name="idx_ecs_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kmm}{self.category} [{self.get_state_display()}]"
+
+
+class CertificateChange(models.Model):
+    """证书变更记录（增科 / 换证 / 单位与场所变更 / 人员流动）。
+
+    字段照宜搭「证书变更记录」表单 `FORM-73E91A6EB357447E88501189E6CB0732Q9VA`
+    的语义重建；`content` 存给扫码页直接渲染的一行摘要（`{date,type,content}`），
+    不反向写宜搭（宜搭侧仍由人工编辑导入）。
+    """
+
+    TYPE_ADD_SUBJECT = "add_subject"
+    TYPE_UNIT = "unit"
+    TYPE_PLACE = "place"
+    TYPE_TRANSFER = "transfer"
+    TYPE_RENEW = "renew"
+    TYPE_OTHER = "other"
+    TYPE_CHOICES = [
+        (TYPE_ADD_SUBJECT, "增加专业类别"),
+        (TYPE_UNIT, "从业单位变更"),
+        (TYPE_PLACE, "从业场所变更"),
+        (TYPE_TRANSFER, "人员流动"),
+        (TYPE_RENEW, "继续教育换证"),
+        (TYPE_OTHER, "其他"),
+    ]
+
+    SOURCE_SYSTEM = "system"
+    SOURCE_YIDA = "yida"
+    SOURCE_CHOICES = [
+        (SOURCE_SYSTEM, "系统生成"),
+        (SOURCE_YIDA, "宜搭导入"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    certificate = models.ForeignKey(
+        Certificate,
+        on_delete=models.CASCADE,
+        db_column="certificate_id",
+        related_name="changes",
+        verbose_name="证书",
+    )
+    xm = models.CharField("姓名", max_length=32, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
+    change_date = models.DateField("变更日期", null=True, blank=True)
+    change_type = models.CharField(
+        "变更类型", max_length=16, choices=TYPE_CHOICES, default=TYPE_OTHER
+    )
+    cert_no = models.CharField("证书编号", max_length=32, blank=True, default="")
+    old_unit = models.CharField("原单位", max_length=300, blank=True, default="")
+    new_unit = models.CharField("新单位", max_length=300, blank=True, default="")
+    old_place = models.CharField("原场所", max_length=300, blank=True, default="")
+    new_place = models.CharField("新场所", max_length=300, blank=True, default="")
+    subjects = models.CharField("变更科目", max_length=300, blank=True, default="")
+    edu_major = models.CharField("继续教育专业", max_length=60, blank=True, default="")
+    content = models.CharField("变更内容（扫码页展示）", max_length=300, blank=True, default="")
+    source = models.CharField(
+        "来源", max_length=8, choices=SOURCE_CHOICES, default=SOURCE_SYSTEM
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="created_by_id",
+        related_name="enroll_cert_changes",
+        verbose_name="记录人",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_certificate_change"
+        verbose_name = "证书变更记录"
+        verbose_name_plural = "证书变更记录"
+        indexes = [
+            models.Index(fields=["certificate", "change_date"], name="idx_ecc_cert_date"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm} {self.get_change_type_display()}"

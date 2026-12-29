@@ -328,6 +328,74 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - 宜搭侧字段（`checkboxField_ly6kq0sq` 科目类别、`selectField_lol5numx` 公示状态等）只作口径参考，**不写宜搭**
 - 预发证（一键发证）、实操考核、考核结果公示与撤证属 M5，`application.cert_state` / `cert_no` 仍为空占位
 
+## 证书、编号与换证（M5）
+
+公示确认之后：**预发证**（按人建证书、科目行置「待发证」）→ **一键发证**（科目行置「已发证」）。
+继续教育换证与增科都不重新取号，变更记录用于证书扫码页展示。
+
+### 两个编号的分工（不要再混用）
+
+| 编号 | 存放位置 | 用途 | 新系统是否取号 |
+|---|---|---|---|
+| **合格证编号** `hgz_no`，形如 `浙质检031424` | `enroll_certificate.hgz_no`（唯一） | 二维码 `get_certificate_info?certificate_id=`、SOAP `pxzbh`、换证都认它 | **是**，首次发证按台账「当前最大 +1」 |
+| **证书编号** `cert_no`，形如 `浙质检017945` | `enroll_certificate.cert_no` | 印在纸质证书上，承接老 `PXZ_INFO.PXZZH` 流水 | **否**，仅老证迁移回填，换证/增科原样沿用 |
+
+取号算法照抄老 Django `utils.get_larger_code`：正则取编号里**第一段连续数字** → +1 → 按原宽度补零 → 替换回原串（前缀天然保留，代码里没有「浙质检」常量）。
+
+### 三种编号场景
+
+1. **首次发证**：本人无证书 → 台账取号（`CERT_HGZ_INITIAL` 默认 31423，即 2026-12-29 实测老系统最大 `浙质检031423`），建证书 + 科目行（`source=first`），不写变更记录；
+2. **增科**：本人已有证书，新版本证书完成培训考试后再发新科目 → **沿用原编号**，只加科目行（`source=add`）并写一条「增加专业类别」变更记录；
+3. **继续教育换证**：**沿用原证书版本（`version`）与编号**，不取号，只累计 `renew_count` 并写一条「继续教育换证」变更记录。
+
+取号并发安全：`next_hgz_no()` 在数据库事务内对 `enroll_cert_number_ledger` 的序列行 `select_for_update` 后 +1，**不依赖 Redis 锁**；台账行缺失时按库内已有最大编号 + 配置基线初始化，`hgz_no` 另有唯一索引兜底。换证与增科完全不走取号路径。
+
+### 老表对照与「不做 1:1 兼容层」的理由
+
+| 老表（Oracle `SGZ2`，只读探针 `_legacy_tmp/probe_cert_ddl.py`） | 结构 | 新域表 |
+|---|---|---|
+| `PXZ_INFO`（78 列，培训证） | 按人一证，`PXZZH`=`浙质检`+6 位流水，`KMM1..KMM11` 十一个科目位宽表 | `enroll_certificate` + `enroll_certificate_subject`（按行存，科目数不再受 11 个限制） |
+| `HGZ_INFO`（27 列，合格证） | **按科目**存，`HGZ_BH` 是 9 位老编号（地区码+年度+科目码+4 位流水），`ZT` 0 未申领 / 1 已申领 | 同上（合格证编号改按人唯一，`pre_issued/issued` 两态表达申领进度） |
+| `HGZ_HI`（22 列，合格证变化） / `MAN_KM`（15 列，人员科目） | 变更流水 / 人员-科目关系 | `enroll_certificate_change` / `enroll_certificate_subject` |
+
+三张老表**互相冲突**（按人 vs 按科目、6 位 vs 9 位编号、科目位宽 vs 行），不可能 1:1 映射，故新域重建；1:1 兼容层留到「数据迁移」段，届时按人聚合 `PXZ_INFO` 的 11 个科目位灌入，并把 `HGZ_INFO.HGZ_BH` 作为历史字段保留。
+
+### 新增表
+
+| 表 | 说明 |
+|---|---|
+| `enroll_cert_number_ledger` | 编号台账：`series`（目前只有 `hgz_no`）+ 前缀 + 流水位数 + `current`，取号唯一入口 |
+| `enroll_certificate` | 证书主表：按身份证唯一，`hgz_no` 唯一、`cert_no` 历史号、`version`、`state`（valid/revoked）、`first_issued_at`、`renew_count` |
+| `enroll_certificate_subject` | 科目行：科目 × 承诺类别（A/B），`state`（pre_issued/issued/revoked）、`source`（first/add/renew/legacy），`(certificate, km_code, category)` 唯一 |
+| `enroll_certificate_change` | 变更记录：照宜搭 `FORM-73E91A6EB357447E88501189E6CB0732Q9VA` 语义（变更日期/类型/原新单位/原新场所/变更科目/继续教育专业），`content` 存扫码页直接展示的一行摘要 |
+
+### 页面与接口
+
+| 入口 | 说明 |
+|---|---|
+| `GET /enroll/certs/` | 协会端证书台账：搜索、按已公示名单预发证、一键发证、按身份证换证 |
+| `GET /enroll/certs/<hgz_no>/` | 证书详情：基本信息、专业类别记录、变更记录、操作审计、按人发放 |
+| `GET /enroll/verify/<hgz_no>/` | **公开**的证书查验页（扫码页同款：证书编号、专业类别记录、变更记录汇总） |
+| `GET /api/v1/association/gen_single_certificate?id_no=<身份证号>` | **老路径原样保留**：`csrf_exempt` + 仅 GET，成功 `{"code":200,"message":…,"data":<查验页地址>}`，失败 `{"code":400,"message":<原因>,"data":null}`，HTTP 状态恒 200（老 `ApiResponse` 口径）；幂等，已发完返回 200 |
+
+### 测试与自验
+
+```powershell
+$env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe manage.py test   # 48 项全绿
+$env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe manage.py migrate enrollment
+.\.venv\Scripts\python.exe _legacy_tmp\e2e_enrollment.py   # 演练库跑通「公示确认 → 预发证 → 发证 → 增科 → 换证 → 对外接口」
+```
+
+演练库实测（2026-12-29）：首证取号 `浙质检031424`；同一人另一科目增科后编号不变、科目 2 条、台账不增；换证后编号与版本不变、`renew_count=1`；对外接口返回 200 + 查验页地址，缺参数返回 400。
+
+### 本节缺口
+
+- 证书 PDF / 打印模板未做，`gen_single_certificate` 的 `data` 目前指向查验页而非 PDF 下载
+- 撤证（`revoked`）只有字段与状态，没有撤证页面与撤销依据流程
+- 实操考核结论（`practical_result`）留空，等实操考核模块写入
+- 宜搭「证书变更记录」表单只做字段对照，**不写宜搭**，人工编辑导入
+- 老证迁移（`PXZ_INFO` → `enroll_certificate`）属数据迁移段，本段未灌数据
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

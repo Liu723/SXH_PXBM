@@ -43,6 +43,14 @@ urlpatterns = [
     path("publicity/<str:pk>/start/", views.publicity_start, name="publicity-start"),
     path("publicity/<str:pk>/confirm/", views.publicity_confirm, name="publicity-confirm"),
     path("publicity/<str:pk>/export/", views.publicity_export, name="publicity-export"),
+    # 证书台账与发证（M5）：字面量路由必须在 <str:pk>/ 之前
+    path("certs/", views.cert_list, name="cert-list"),
+    path("certs/pre-issue/", views.cert_pre_issue, name="cert-pre-issue"),
+    path("certs/issue/", views.cert_issue, name="cert-issue"),
+    path("certs/renew/", views.cert_renew, name="cert-renew"),
+    path("certs/<str:hgz_no>/", views.cert_detail, name="cert-detail"),
+    # 证书查验页（扫码页，公开）
+    path("verify/<str:hgz_no>/", views.cert_verify, name="cert-verify"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

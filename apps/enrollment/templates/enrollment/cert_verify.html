@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>证书查验 · {{ cert.hgz_no }}</title>
+  <style>
+    :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --brand:#1f3a5f; --ok:#0f766e; --danger:#b91c1c; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:#f6f7f9; color:var(--ink);
+      font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
+    .wrap { max-width: 720px; margin: 24px auto 48px; padding: 0 16px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:18px; margin-bottom:14px; }
+    h1 { font-size:18px; margin:0 0 4px; }
+    h2 { font-size:14px; margin:0 0 10px; color:var(--brand); }
+    .muted { color:var(--muted); font-size:12px; }
+    .kv { display:grid; grid-template-columns:96px 1fr; gap:6px 12px; font-size:13px; margin:0; }
+    .kv dt { color:var(--muted); }
+    .kv dd { margin:0; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th { text-align:left; color:var(--muted); font-weight:600; background:#f9fafb;
+      padding:8px 10px; border-bottom:1px solid var(--line); }
+    td { padding:8px 10px; border-bottom:1px solid #f1f3f5; }
+    .badge { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px;
+      border:1px solid var(--line); }
+    .badge-valid, .badge-issued { color:var(--ok); border-color:#a7f3d0; background:#ecfdf5; }
+    .badge-pre_issued { color:#b45309; border-color:#fcd34d; background:#fffbeb; }
+    .badge-revoked { color:var(--danger); border-color:#fecaca; background:#fef2f2; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>浙江省质量检验检测人员证书</h1>
+    <div class="muted">证书查验页：与纸质证书二维码指向同一份数据</div>
+    <dl class="kv" style="margin-top:12px">
+      <dt>姓名</dt><dd>{{ cert.xm }}</dd>
+      <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
+      <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—" }}</dd>
+      <dt>从业单位</dt><dd>{{ cert.dwm|default:"—" }}</dd>
+      <dt>证书状态</dt><dd><span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span></dd>
+      <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d"|default:"—" }}</dd>
+      <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <h2>专业类别记录</h2>
+    <table>
+      <thead><tr><th>专业类别</th><th>发证日期</th><th>发证类型</th><th>实操考核</th><th>证书状态</th></tr></thead>
+      <tbody>
+        {% for subject in subjects %}
+        <tr>
+          <td>{{ subject.kmm }}（{{ subject.category }} 类）</td>
+          <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
+          <td>{{ subject.get_source_display }}</td>
+          <td>{{ subject.practical_result|default:"—" }}</td>
+          <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="muted">暂无有效专业类别。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>变更记录汇总</h2>
+    <table>
+      <thead><tr><th>变更日期</th><th>变更内容</th></tr></thead>
+      <tbody>
+        {% for change in changes %}
+        <tr>
+          <td>{{ change.change_date|date:"Y-m-d" }}</td>
+          <td>{{ change.content|default:change.get_change_type_display }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="2" class="muted">暂无变更记录。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="muted">本页数据来自培训报名系统证书台账；如需更正请联系浙江省质量检验协会。</div>
+</div>
+</body>
+</html>

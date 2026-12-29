@@ -14,10 +14,12 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import FileResponse, Http404, HttpResponse
+from django.db.models import Q
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
 
 from . import services
 from .forms import (
@@ -32,6 +34,8 @@ from .forms import (
 from .models import (
     Application,
     AuditLog,
+    Certificate,
+    CertificateSubject,
     ExamPlan,
     KsglKscjPxz,
     Material,
@@ -928,3 +932,178 @@ def publicity_export(request, pk: str):
     )
     response["Content-Disposition"] = f'attachment; filename="publicity-{publicity.batch_no}.xlsx"'
     return response
+
+
+# ---------------------------------------------------------------------------
+# 证书台账与发证（M5）
+# ---------------------------------------------------------------------------
+@login_required
+def cert_list(request):
+    _association_only(request)
+    keyword = (request.GET.get("q") or "").strip()
+    queryset = Certificate.objects.all().order_by("-created_at")
+    if keyword:
+        queryset = queryset.filter(
+            Q(xm__icontains=keyword)
+            | Q(sfzhm__icontains=keyword)
+            | Q(hgz_no__icontains=keyword)
+        )
+    publicities = PromisePublicity.objects.filter(
+        state=PromisePublicity.STATE_PUBLISHED
+    ).order_by("-confirmed_at")[:50]
+    return render(
+        request,
+        "enrollment/certs.html",
+        {
+            "rows": queryset.prefetch_related("subjects")[:200],
+            "keyword": keyword,
+            "publicities": publicities,
+            "total": Certificate.objects.count(),
+            "pending_count": CertificateSubject.objects.filter(
+                state=CertificateSubject.STATE_PRE_ISSUED
+            ).count(),
+        },
+    )
+
+
+@login_required
+def cert_detail(request, hgz_no: str):
+    _association_only(request)
+    cert = get_object_or_404(Certificate, hgz_no=hgz_no)
+    return render(
+        request,
+        "enrollment/cert_detail.html",
+        {
+            "cert": cert,
+            "subjects": cert.subjects.order_by("km_code", "category"),
+            "changes": cert.changes.order_by("-change_date", "-created_at"),
+            "audits": AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_CERTIFICATE, object_id=cert.id
+            ).order_by("-created_at")[:30],
+            "pending": cert.subjects.filter(
+                state=CertificateSubject.STATE_PRE_ISSUED
+            ).count(),
+        },
+    )
+
+
+@login_required
+@require_POST
+def cert_pre_issue(request):
+    _association_only(request)
+    publicity = get_object_or_404(
+        PromisePublicity, pk=request.POST.get("publicity_id") or ""
+    )
+    try:
+        results = services.pre_issue_publicity(
+            publicity, actor=request.user, ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        created = sum(1 for item in results if item["created"])
+        skipped = sum(1 for item in results if item["skipped"])
+        allocated = [item["allocated"] for item in results if item["allocated"]]
+        messages.success(
+            request,
+            f"预发证完成：新增科目 {created} 条、跳过 {skipped} 条；首次取号 {len(allocated)} 人"
+            + (f"（{'、'.join(allocated)}）" if allocated else ""),
+        )
+    return redirect("enrollment:cert-list")
+
+
+@login_required
+@require_POST
+def cert_issue(request):
+    _association_only(request)
+    publicity = None
+    publicity_id = request.POST.get("publicity_id") or ""
+    if publicity_id:
+        publicity = get_object_or_404(PromisePublicity, pk=publicity_id)
+    certificate = None
+    hgz_no = (request.POST.get("hgz_no") or "").strip()
+    if hgz_no:
+        certificate = get_object_or_404(Certificate, hgz_no=hgz_no)
+    try:
+        count = services.issue_certificates(
+            actor=request.user,
+            publicity=publicity,
+            certificate=certificate,
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, f"一键发证完成：{count} 条科目置为「已发证」")
+    if hgz_no:
+        return redirect("enrollment:cert-detail", hgz_no=hgz_no)
+    return redirect("enrollment:cert-list")
+
+
+@login_required
+@require_POST
+def cert_renew(request):
+    _association_only(request)
+    try:
+        cert = services.renew_by_education(
+            request.POST.get("id_no", ""),
+            actor=request.user,
+            edu_major=request.POST.get("edu_major", ""),
+            ip=_ip(request),
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+        return redirect("enrollment:cert-list")
+    messages.success(
+        request,
+        f"换证完成：{cert.xm} 沿用编号 {cert.hgz_no}，累计换证 {cert.renew_count} 次",
+    )
+    return redirect("enrollment:cert-detail", hgz_no=cert.hgz_no)
+
+
+def cert_verify(request, hgz_no: str):
+    """证书扫码页（公开，不需登录）：专业类别记录 + 变更记录。"""
+    cert = Certificate.objects.filter(hgz_no=hgz_no).first()
+    if cert is None:
+        raise Http404("证书不存在")
+    return render(
+        request,
+        "enrollment/cert_verify.html",
+        {
+            "cert": cert,
+            "subjects": cert.subjects.exclude(
+                state=CertificateSubject.STATE_REVOKED
+            ).order_by("km_code", "category"),
+            "changes": cert.changes.order_by("change_date", "created_at"),
+        },
+    )
+
+
+@csrf_exempt
+@require_GET
+def gen_single_certificate(request):
+    """对外接口（契约照老系统）：GET /api/v1/association/gen_single_certificate?id_no=...
+
+    成功 `{"code":200,"message":"success","data":<证书查验页地址>}`，
+    失败 `{"code":400,"message":<原因>,"data":null}`，HTTP 状态恒为 200（老口径）。
+    """
+    try:
+        result = services.gen_single_certificate(
+            request.GET.get("id_no", ""), ip=_ip(request)
+        )
+    except ValidationError as exc:
+        return JsonResponse(
+            {"code": 400, "message": "；".join(exc.messages), "data": None}, status=200
+        )
+    cert = result["certificate"]
+    url = request.build_absolute_uri(
+        reverse("enrollment:cert-verify", args=[cert.hgz_no])
+    )
+    return JsonResponse(
+        {
+            "code": 200,
+            "message": f"success；本次发放 {result['issued']} 条科目",
+            "data": url,
+        },
+        status=200,
+    )

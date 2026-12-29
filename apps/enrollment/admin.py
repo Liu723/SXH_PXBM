@@ -5,6 +5,10 @@ from django.contrib import admin
 from .models import (
     Application,
     AuditLog,
+    Certificate,
+    CertificateChange,
+    CertificateNumberLedger,
+    CertificateSubject,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -96,3 +100,29 @@ class PxbmPhotoAdmin(admin.ModelAdmin):
     list_display = ("id", "xm", "sfzhm", "dwm", "zt", "addt")
     list_filter = ("zt", "ty")
     search_fields = ("xm", "sfzhm")
+
+
+@admin.register(CertificateNumberLedger)
+class CertificateNumberLedgerAdmin(admin.ModelAdmin):
+    list_display = ("series", "prefix", "width", "current", "updated_at")
+
+
+@admin.register(Certificate)
+class CertificateAdmin(admin.ModelAdmin):
+    list_display = ("hgz_no", "xm", "sfzhm", "dwm", "state", "source", "renew_count", "first_issued_at")
+    list_filter = ("state", "source")
+    search_fields = ("xm", "sfzhm", "hgz_no")
+
+
+@admin.register(CertificateSubject)
+class CertificateSubjectAdmin(admin.ModelAdmin):
+    list_display = ("certificate", "kmm", "category", "state", "source", "issued_at")
+    list_filter = ("state", "source", "category")
+    search_fields = ("certificate__hgz_no", "certificate__xm", "kmm")
+
+
+@admin.register(CertificateChange)
+class CertificateChangeAdmin(admin.ModelAdmin):
+    list_display = ("certificate", "change_type", "change_date", "content", "source")
+    list_filter = ("change_type", "source")
+    search_fields = ("certificate__hgz_no", "xm", "sfzhm")

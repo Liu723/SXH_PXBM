@@ -1,0 +1,111 @@
+{% extends "enrollment/base.html" %}
+{% block title %}证书台账{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>证书台账</h2>
+  <div class="muted">
+    编号口径：首次发证按台账「当前最大 +1」取合格证编号；本人已有证书再发新科目属「增科」，沿用原编号；
+    继续教育换证沿用原证书版本与编号。取号在数据库事务内锁台账行完成，换证与增科都不取号。
+    当前共 {{ total }} 张证书，待发证科目 {{ pending_count }} 条。
+  </div>
+</div>
+
+<div class="card">
+  <h2>公示后预发证</h2>
+  <form class="inline-form" method="post" action="{% url 'enrollment:cert-pre-issue' %}">
+    {% csrf_token %}
+    <div class="field" style="min-width:320px">
+      <label>已公示名单（公示确认后可预发证）</label>
+      <select name="publicity_id" required>
+        {% for item in publicities %}
+        <option value="{{ item.id }}">{{ item.batch_no }}｜{{ item.kmm }}{{ item.category }}｜{{ item.person_count }} 人</option>
+        {% empty %}
+        <option value="">没有已公示的名单</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">按公示名单预发证</button>
+  </form>
+  <div class="muted" style="margin-top:8px">
+    预发证只把科目行置「待发证」并写好变更记录；真正发放走下面的「一键发证」，
+    或由人按身份证触发 <code>GET /api/v1/association/gen_single_certificate?id_no=…</code>。
+  </div>
+</div>
+
+<div class="card">
+  <h2>一键发证</h2>
+  <div class="row-actions">
+    <form method="post" action="{% url 'enrollment:cert-issue' %}">
+      {% csrf_token %}
+      <button class="btn btn-primary" type="submit">发放全部待发证科目</button>
+    </form>
+    <form class="inline-form" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:0">
+      {% csrf_token %}
+      <div class="field" style="min-width:260px">
+        <label>按公示名单发放</label>
+        <select name="publicity_id">
+          {% for item in publicities %}
+          <option value="{{ item.id }}">{{ item.batch_no }}｜{{ item.kmm }}{{ item.category }}</option>
+          {% empty %}
+          <option value="">没有已公示的名单</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-ghost" type="submit">发放该名单</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>继续教育换证（人工按身份证触发）</h2>
+  <form class="inline-form" method="post" action="{% url 'enrollment:cert-renew' %}">
+    {% csrf_token %}
+    <div class="field" style="min-width:240px">
+      <label>身份证号</label>
+      <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
+    </div>
+    <div class="field" style="min-width:200px">
+      <label>继续教育专业（选填）</label>
+      <input name="edu_major" maxlength="60" placeholder="例：主体结构工程现场检测">
+    </div>
+    <button class="btn btn-primary" type="submit">换证（沿用原编号）</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>证书列表</h2>
+  <form class="inline-form" method="get" action="{% url 'enrollment:cert-list' %}">
+    <div class="field" style="min-width:280px">
+      <label>按姓名 / 身份证 / 合格证编号搜索</label>
+      <input name="q" value="{{ keyword }}" maxlength="64" placeholder="例：张三 或 浙质检031424">
+    </div>
+    <button class="btn btn-ghost" type="submit">搜索</button>
+  </form>
+  <table>
+    <thead><tr><th>合格证编号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>证书状态</th><th>换证次数</th><th>首次发证</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.hgz_no }}</td>
+        <td>{{ row.xm }}</td>
+        <td>{{ row.sfzhm }}</td>
+        <td>{{ row.dwm|default:"—" }}</td>
+        <td>
+          {% for subject in row.subjects.all %}
+            <span class="badge badge-{{ subject.state }}">{{ subject.kmm }}{{ subject.category }}</span>
+          {% empty %}
+            <span class="muted">—</span>
+          {% endfor %}
+        </td>
+        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+        <td>{{ row.renew_count }}</td>
+        <td>{{ row.first_issued_at|date:"Y-m-d"|default:"—" }}</td>
+        <td><a href="{% url 'enrollment:cert-detail' row.hgz_no %}">查看</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="9" class="muted">还没有证书。先完成公示确认，再点「按公示名单预发证」。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

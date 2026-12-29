@@ -199,3 +199,12 @@ COMPAT_YIDA_FORM_CERT = os.environ.get(
 COMPAT_YIDA_FORM_PERSON = os.environ.get(
     "COMPAT_YIDA_FORM_PERSON", "FORM-DEB49A5A5C8B4BD19115A1AA9F766963SIFX"
 )
+
+# ---- 合格证编号取号（M5 发证与编号）----
+# 口径照老 Django `utils.get_larger_code`：正则取第一段连续数字 → +1 → 按原宽度补零。
+# 新系统首次建台账时以此为起点（不改老库、不回写老系统）：
+# 2026-12-29 只读实测老系统最大合格证编号 = 浙质检031423，故默认 31423。
+# 数据迁移段可用 `manage.py loaddata` / 管理命令覆盖台账行的 current。
+CERT_HGZ_PREFIX = os.environ.get("CERT_HGZ_PREFIX", "浙质检")
+CERT_HGZ_WIDTH = env_int("CERT_HGZ_WIDTH", 6)
+CERT_HGZ_INITIAL = env_int("CERT_HGZ_INITIAL", 31423)

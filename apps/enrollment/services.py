@@ -15,15 +15,21 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from .models import (
     Application,
     AuditLog,
+    Certificate,
+    CertificateChange,
+    CertificateNumberLedger,
+    CertificateSubject,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -1192,3 +1198,394 @@ def mark_publicity_exported(
         ip=ip,
     )
     return publicity
+
+
+# ---------------------------------------------------------------------------
+# 证书与编号（M5）
+#
+# 三种编号场景（2026-12-29 用户口径）：
+# 1. **首次发证**：按台账「当前最大 +1」取号（照老 `utils.get_larger_code`：
+#    第一段连续数字 +1、按原宽度补零、前缀原样保留）；
+# 2. **增科**（本人已有证书，新版本证书完成培训考试后发布新科目）：
+#    沿用原编号，只加科目行，绝不重新取号；
+# 3. **继续教育换证**：沿用原证书版本与编号，也不重新取号，只记换证次数与变更记录。
+#
+# 取号一律在数据库事务内对台账行 `select_for_update` 后 +1，不靠 Redis 锁：
+# 换证与增科都不走取号路径，只有台账为空（首次部署）时才用 max+1 初始化台账。
+# ---------------------------------------------------------------------------
+def _first_number(code: str) -> int | None:
+    """取编号里第一段连续数字（老 `get_larger_code` 的正则口径）。"""
+    match = re.search(r"\d+", code or "")
+    return int(match.group(0)) if match else None
+
+
+def _bump_code(code: str) -> str:
+    """照抄老 `get_larger_code`：第一段连续数字 +1、按原宽度补零、替换回原串。"""
+    match = re.search(r"\d+", code or "")
+    if not match:
+        raise ValidationError(f"编号「{code}」里没有数字，无法 +1")
+    digits = match.group(0)
+    bumped = f"{int(digits) + 1:0{len(digits)}d}"
+    return f"{code[: match.start()]}{bumped}{code[match.end():]}"
+
+
+def _initial_hgz_current() -> int:
+    """台账首次建立时的起点：配置基线，与库内已有最大编号取大。"""
+    base = int(getattr(settings, "CERT_HGZ_INITIAL", 0) or 0)
+    for code in Certificate.objects.exclude(hgz_no="").values_list("hgz_no", flat=True):
+        value = _first_number(code)
+        if value is not None and value > base:
+            base = value
+    return base
+
+
+def next_hgz_no() -> str:
+    """取合格证编号（唯一入口）：事务内锁台账行 → +1 → 回写 → 返回编号。"""
+    series = CertificateNumberLedger.SERIES_HGZ
+    with transaction.atomic():
+        ledger = (
+            CertificateNumberLedger.objects.select_for_update()
+            .filter(series=series)
+            .first()
+        )
+        if ledger is None:
+            try:
+                CertificateNumberLedger.objects.create(
+                    series=series,
+                    prefix=getattr(settings, "CERT_HGZ_PREFIX", "浙质检"),
+                    width=int(getattr(settings, "CERT_HGZ_WIDTH", 6)),
+                    current=_initial_hgz_current(),
+                )
+            except IntegrityError:
+                # 并发下别人刚建好，落到下面的加锁查询
+                pass
+            ledger = (
+                CertificateNumberLedger.objects.select_for_update()
+                .filter(series=series)
+                .first()
+            )
+        if ledger is None:
+            raise ValidationError("证书编号台账初始化失败")
+        ledger.current += 1
+        ledger.save(update_fields=["current", "updated_at"])
+        return ledger.next_code()
+
+
+def _record_cert_change(
+    cert: Certificate,
+    *,
+    actor,
+    change_type: str,
+    subjects: str = "",
+    content: str = "",
+    edu_major: str = "",
+    old_unit: str = "",
+    new_unit: str = "",
+    old_place: str = "",
+    new_place: str = "",
+    change_date: date | None = None,
+    ip: str = "",
+) -> CertificateChange:
+    """写一条变更记录（扫码页按 `content` 直接展示）。"""
+    change = CertificateChange.objects.create(
+        certificate=cert,
+        xm=cert.xm,
+        sfzhm=cert.sfzhm,
+        change_date=change_date or timezone.localdate(),
+        change_type=change_type,
+        cert_no=cert.cert_no,
+        old_unit=old_unit[:300],
+        new_unit=new_unit[:300],
+        old_place=old_place[:300],
+        new_place=new_place[:300],
+        subjects=subjects[:300],
+        edu_major=edu_major[:60],
+        content=content[:300],
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_CHANGE,
+        object_type=AuditLog.OBJECT_CERT_CHANGE,
+        object_id=change.id,
+        basis=change.content,
+        detail={"证书": cert.hgz_no, "变更类型": change.get_change_type_display()},
+        ip=ip,
+    )
+    return change
+
+
+def _pre_issue_one(
+    *,
+    sfzhm: str,
+    xm: str,
+    km_code: str,
+    kmm: str,
+    category: str,
+    actor,
+    application: Application | None = None,
+    dwid: str = "",
+    dwm: str = "",
+    area_code: str = "",
+    area_name: str = "",
+    source: str = Certificate.SOURCE_PUBLICITY,
+    ip: str = "",
+) -> dict:
+    """给一个人预发一个科目：无证首证取号，有证增科复用编号。"""
+    value = (sfzhm or "").strip().upper()
+    if not value:
+        raise ValidationError("身份证号为空，无法发证")
+
+    cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
+    allocated = ""
+    if cert is None:
+        allocated = next_hgz_no()
+        cert = Certificate.objects.create(
+            sfzhm=value,
+            xm=(xm or "")[:32],
+            dwid=(dwid or "")[:36],
+            dwm=(dwm or "")[:300],
+            area_code=(area_code or "")[:2],
+            area_name=(area_name or "")[:36],
+            hgz_no=allocated,
+            source=source,
+        )
+        _audit(
+            application=None,
+            actor=actor,
+            action=AuditLog.ACTION_CERT_NUMBER,
+            object_type=AuditLog.OBJECT_CERTIFICATE,
+            object_id=cert.id,
+            to_state=allocated,
+            basis="首次发证：台账当前最大 +1",
+            detail={"姓名": cert.xm, "合格证编号": allocated},
+            ip=ip,
+        )
+
+    category = (category or "A")[:2]
+    subject, created = CertificateSubject.objects.get_or_create(
+        certificate=cert,
+        km_code=(km_code or "")[:2],
+        category=category,
+        defaults={
+            "application": application,
+            "kmm": (kmm or "")[:60],
+            "state": CertificateSubject.STATE_PRE_ISSUED,
+            "source": (
+                CertificateSubject.SOURCE_FIRST if allocated else CertificateSubject.SOURCE_ADD
+            ),
+        },
+    )
+    if not created:
+        if subject.state != CertificateSubject.STATE_REVOKED:
+            return {
+                "certificate": cert,
+                "subject": subject,
+                "allocated": allocated,
+                "created": False,
+                "skipped": True,
+            }
+        # 撤销后重发：科目行复用，状态回到待发证
+        subject.state = CertificateSubject.STATE_PRE_ISSUED
+        subject.application = application or subject.application
+        subject.save(update_fields=["state", "application", "updated_at"])
+
+    if not allocated:
+        # 增科：沿用原编号，必须留一条变更记录给扫码页
+        _record_cert_change(
+            cert,
+            actor=actor,
+            change_type=CertificateChange.TYPE_ADD_SUBJECT,
+            subjects=f"{kmm}{category}",
+            content=f"增加专业类别：{kmm}",
+            ip=ip,
+        )
+    _audit(
+        application=application,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_PRE_ISSUE,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id=cert.id,
+        to_state=CertificateSubject.STATE_PRE_ISSUED,
+        basis=cert.hgz_no,
+        detail={
+            "姓名": cert.xm,
+            "科目": kmm,
+            "类别": category,
+            "首证取号": bool(allocated),
+            "编号": cert.hgz_no,
+        },
+        ip=ip,
+    )
+    return {
+        "certificate": cert,
+        "subject": subject,
+        "allocated": allocated,
+        "created": True,
+        "skipped": False,
+    }
+
+
+@transaction.atomic
+def pre_issue_publicity(publicity: PromisePublicity, *, actor, ip: str = "") -> list[dict]:
+    """公示确认后预发证：逐人取号或复用编号，科目行置「待发证」。"""
+    if publicity.state != PromisePublicity.STATE_PUBLISHED:
+        raise ValidationError("只有「已公示」的名单可以预发证，请先完成公示确认")
+    persons = list(
+        publicity.persons.select_related("application", "application__pxbm").order_by(
+            "category", "xm"
+        )
+    )
+    if not persons:
+        raise ValidationError("公示名单里没有人员")
+
+    results: list[dict] = []
+    for person in persons:
+        pxbm = person.application.pxbm if person.application else None
+        results.append(
+            _pre_issue_one(
+                sfzhm=person.sfzhm,
+                xm=person.xm,
+                km_code=person.km_code,
+                kmm=person.kmm,
+                category=person.category,
+                application=person.application,
+                dwid=person.dwid or (pxbm.dwid if pxbm else ""),
+                dwm=person.dwm or (pxbm.dwm if pxbm else ""),
+                area_code=pxbm.area_code if pxbm else "",
+                area_name=pxbm.area_name if pxbm else "",
+                actor=actor,
+                ip=ip,
+            )
+        )
+    return results
+
+
+@transaction.atomic
+def issue_certificates(
+    *,
+    actor,
+    publicity: PromisePublicity | None = None,
+    certificate: Certificate | None = None,
+    ip: str = "",
+) -> int:
+    """一键发证：待发证 → 已发证，只推进已有科目行，不取号。"""
+    queryset = CertificateSubject.objects.select_for_update().filter(
+        state=CertificateSubject.STATE_PRE_ISSUED
+    )
+    if publicity is not None:
+        queryset = queryset.filter(
+            certificate__sfzhm__in=list(publicity.persons.values_list("sfzhm", flat=True))
+        )
+    if certificate is not None:
+        queryset = queryset.filter(certificate=certificate)
+
+    subjects = list(queryset.select_related("certificate", "application"))
+    if not subjects:
+        raise ValidationError("没有待发证的科目（可能已经发过证）")
+
+    now = timezone.now()
+    for subject in subjects:
+        subject.state = CertificateSubject.STATE_ISSUED
+        subject.issued_at = now
+        subject.save(update_fields=["state", "issued_at", "updated_at"])
+
+        cert = subject.certificate
+        if cert.first_issued_at is None:
+            cert.first_issued_at = now
+            cert.save(update_fields=["first_issued_at", "updated_at"])
+
+        application = subject.application
+        if application is not None:
+            application.cert_state = Application.CERT_ISSUED
+            application.cert_no = cert.hgz_no
+            application.save(update_fields=["cert_state", "cert_no", "updated_at"])
+
+        _audit(
+            application=application,
+            actor=actor,
+            action=AuditLog.ACTION_CERT_ISSUE,
+            object_type=AuditLog.OBJECT_CERTIFICATE,
+            object_id=cert.id,
+            from_state=CertificateSubject.STATE_PRE_ISSUED,
+            to_state=CertificateSubject.STATE_ISSUED,
+            basis=cert.hgz_no,
+            detail={"姓名": cert.xm, "科目": subject.kmm, "类别": subject.category},
+            ip=ip,
+        )
+    return len(subjects)
+
+
+@transaction.atomic
+def renew_by_education(
+    id_no: str, *, actor, edu_major: str = "", ip: str = ""
+) -> Certificate:
+    """继续教育换证：沿用原证书版本与编号，不重新取号。"""
+    value = (id_no or "").strip().upper()
+    if not value:
+        raise ValidationError("缺少身份证号")
+    cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
+    if cert is None:
+        raise ValidationError("该身份证还没有证书，换证前需先完成首次发证")
+    subjects = list(cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED))
+    if not subjects:
+        raise ValidationError("该证书没有有效科目，不能换证")
+
+    now = timezone.now()
+    for subject in subjects:
+        subject.state = CertificateSubject.STATE_ISSUED
+        subject.issued_at = now
+        subject.source = CertificateSubject.SOURCE_RENEW
+        subject.save(update_fields=["state", "issued_at", "source", "updated_at"])
+
+    # 编号与版本（version）都原样保留，只累计换证次数
+    cert.renew_count += 1
+    cert.state = Certificate.STATE_VALID
+    cert.save(update_fields=["renew_count", "state", "updated_at"])
+
+    kmm_text = "、".join(f"{s.kmm}{s.category}" for s in subjects)
+    _record_cert_change(
+        cert,
+        actor=actor,
+        change_type=CertificateChange.TYPE_RENEW,
+        subjects=kmm_text,
+        edu_major=edu_major,
+        content=f"继续教育换证（沿用编号 {cert.hgz_no}）",
+        ip=ip,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_RENEW,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id=cert.id,
+        basis=cert.hgz_no,
+        detail={
+            "姓名": cert.xm,
+            "科目": kmm_text,
+            "继续教育专业": edu_major,
+            "换证次数": cert.renew_count,
+        },
+        ip=ip,
+    )
+    return cert
+
+
+@transaction.atomic
+def gen_single_certificate(id_no: str, *, actor=None, ip: str = "") -> dict:
+    """对外接口口径（老 `views.py:650`）：按身份证把待发证科目全部发放。
+
+    幂等：已经发完的返回 `issued=0`，不报错；参数不合法由调用方转 400。
+    """
+    value = (id_no or "").strip().upper()
+    if not value:
+        raise ValidationError("缺少参数 id_no（身份证号）")
+    cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
+    if cert is None:
+        raise ValidationError("未找到该身份证对应的证书，需先完成公示与预发证")
+    try:
+        issued = issue_certificates(actor=actor, certificate=cert, ip=ip)
+    except ValidationError:
+        issued = 0
+    return {"certificate": cert, "hgz_no": cert.hgz_no, "issued": issued}

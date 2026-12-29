@@ -1,0 +1,100 @@
+{% extends "enrollment/base.html" %}
+{% block title %}证书 {{ cert.hgz_no }}{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="row-actions" style="justify-content: space-between">
+    <div>
+      <h2 style="margin:0">{{ cert.hgz_no }}</h2>
+      <div class="muted">{{ cert.xm }}｜{{ cert.sfzhm }}｜{{ cert.dwm|default:"—" }}</div>
+    </div>
+    <div class="row-actions">
+      <span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span>
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">返回台账</a>
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-verify' cert.hgz_no %}" target="_blank">扫码页预览</a>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>基本信息</h2>
+  <dl class="kv">
+    <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
+    <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—（新证不取此号，老证迁移时回填）" }}</dd>
+    <dt>证书版本</dt><dd>第 {{ cert.version }} 版</dd>
+    <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+    <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
+    <dt>来源</dt><dd>{{ cert.get_source_display }}</dd>
+    <dt>单位</dt><dd>{{ cert.dwm|default:"—" }}{% if cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
+  </dl>
+</div>
+
+<div class="card">
+  <h2>专业类别记录</h2>
+  <table>
+    <thead><tr><th>科目</th><th>类别</th><th>发证状态</th><th>来源</th><th>实操考核</th><th>发证时间</th></tr></thead>
+    <tbody>
+      {% for subject in subjects %}
+      <tr>
+        <td>{{ subject.kmm }}（{{ subject.km_code }}）</td>
+        <td>{{ subject.category }}</td>
+        <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
+        <td>{{ subject.get_source_display }}</td>
+        <td>{{ subject.practical_result|default:"—" }}</td>
+        <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="muted">还没有科目。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if pending %}
+  <form method="post" action="{% url 'enrollment:cert-issue' %}" style="margin-top:12px">
+    {% csrf_token %}
+    <input type="hidden" name="hgz_no" value="{{ cert.hgz_no }}">
+    <button class="btn btn-primary" type="submit">发放本人 {{ pending }} 条待发证科目</button>
+    <span class="muted">（按人次批量发放请回台账用「一键发证」）</span>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>变更记录</h2>
+  <table>
+    <thead><tr><th>变更日期</th><th>类型</th><th>变更内容</th><th>科目</th><th>继续教育专业</th><th>记录人</th></tr></thead>
+    <tbody>
+      {% for change in changes %}
+      <tr>
+        <td>{{ change.change_date|date:"Y-m-d" }}</td>
+        <td>{{ change.get_change_type_display }}</td>
+        <td>{{ change.content|default:"—" }}</td>
+        <td>{{ change.subjects|default:"—" }}</td>
+        <td>{{ change.edu_major|default:"—" }}</td>
+        <td>{{ change.created_by.username|default:"系统" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="muted">还没有变更记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>操作审计</h2>
+  <table>
+    <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
+    <tbody>
+      {% for audit in audits %}
+      <tr>
+        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+        <td>{{ audit.actor_name|default:"—" }}</td>
+        <td>{{ audit.get_action_display }}</td>
+        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+        <td>{{ audit.basis|default:"—" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5" class="muted">还没有操作记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
