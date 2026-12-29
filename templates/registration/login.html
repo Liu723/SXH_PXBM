@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 培训报名系统</title>
+  <style>
+    body { margin: 0; background: #f6f7f9; color: #1f2937;
+      font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 26px 28px;
+      width: 340px; box-shadow: 0 1px 3px rgba(16,24,40,.06); }
+    h1 { font-size: 17px; margin: 0 0 4px; }
+    .muted { color: #6b7280; font-size: 12px; margin-bottom: 18px; }
+    label { display: block; font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+    input { width: 100%; height: 34px; padding: 0 10px; border: 1px solid #e5e7eb; border-radius: 6px;
+      font-size: 13px; margin-bottom: 14px; box-sizing: border-box; }
+    button { width: 100%; height: 36px; border: 0; border-radius: 6px; background: #1f3a5f;
+      color: #fff; font-size: 14px; cursor: pointer; }
+    .err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c;
+      padding: 8px 10px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; }
+  </style>
+</head>
+<body>
+  <form class="card" method="post" action="{% url 'login' %}">
+    {% csrf_token %}
+    <h1>培训报名系统</h1>
+    <div class="muted">机构填报 / 协会审核共用本入口</div>
+    {% if form.errors %}<div class="err">账号或密码不正确</div>{% endif %}
+    <label for="id_username">账号</label>
+    <input id="id_username" name="username" autocomplete="username" autofocus required>
+    <label for="id_password">密码</label>
+    <input id="id_password" name="password" type="password" autocomplete="current-password" required>
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit">登录</button>
+  </form>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}培训报名{% endblock %} · 培训报名系统</title>
+  <style>
+    :root {
+      --ink: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1f3a5f;
+      --brand-soft: #eef2f7; --bg: #f6f7f9; --ok: #0f766e; --warn: #b45309; --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink);
+      font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+    a { color: var(--brand); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .topbar { background: var(--brand); color: #fff; padding: 14px 28px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .topbar h1 { font-size: 17px; font-weight: 600; margin: 0; }
+    .topbar .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px;
+      background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.3); }
+    .topbar .spacer { flex: 1; }
+    .topbar a { color: #dbe6f2; font-size: 13px; }
+    .topbar a:hover { color: #fff; }
+    .wrap { padding: 20px 28px 40px; max-width: 1180px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 8px;
+      box-shadow: 0 1px 2px rgba(16,24,40,.04); padding: 18px; margin-bottom: 14px; }
+    .card h2 { font-size: 15px; margin: 0 0 12px; }
+    .msg { padding: 9px 14px; border-radius: 6px; margin-bottom: 10px; font-size: 13px; }
+    .msg-success { background: #ecfdf5; border: 1px solid #a7f3d0; color: var(--ok); }
+    .msg-error { background: #fef2f2; border: 1px solid #fecaca; color: var(--danger); }
+    .grid2 { display: grid; gap: 12px 20px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+    .field label { font-size: 12px; color: var(--muted); }
+    .field input, .field select, .field textarea {
+      height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;
+      font-size: 13px; width: 100%; font-family: inherit; }
+    .field textarea { height: 68px; padding: 8px 10px; }
+    .field .err { color: var(--danger); font-size: 12px; }
+    .btn { height: 32px; padding: 0 14px; border-radius: 6px; border: 1px solid transparent;
+      font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+    .btn-primary { background: var(--brand); color: #fff; }
+    .btn-ghost { background: #fff; border-color: var(--line); color: var(--ink); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-sm { height: 26px; padding: 0 10px; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    thead th { background: #f9fafb; color: var(--muted); font-weight: 600; text-align: left;
+      padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    tbody td { padding: 9px 12px; border-bottom: 1px solid #f1f3f5; vertical-align: top; }
+    .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px;
+      border: 1px solid var(--line); background: #fff; }
+    .badge-draft { color: var(--muted); }
+    .badge-submitted { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
+    .badge-returned { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+    .badge-approved { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
+    .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; font-size: 13px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .photo { max-width: 150px; max-height: 190px; border: 1px solid var(--line); border-radius: 6px; }
+    .inline-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+    .inline-form .field { margin-bottom: 0; }
+    .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>培训报名系统</h1>
+    <span class="tag">{% if association %}协会审核台{% else %}机构填报{% endif %}</span>
+    <span class="spacer"></span>
+    {% if association %}
+      <a href="{% url 'enrollment:review-list' %}">待审列表</a>
+    {% else %}
+      <a href="{% url 'enrollment:my-list' %}">我的报名</a>
+      <a href="{% url 'enrollment:create' %}">新建报名</a>
+    {% endif %}
+    <span class="muted" style="color:#cbd5e1">{{ user.username }}</span>
+  </div>
+  <div class="wrap">
+    {% for message in messages %}
+      <div class="msg {% if message.tags == 'error' %}msg-error{% else %}msg-success{% endif %}">{{ message }}</div>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </div>
+</body>
+</html>

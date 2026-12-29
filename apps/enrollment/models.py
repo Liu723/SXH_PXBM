@@ -1,0 +1,536 @@
+"""培训报名（M4 第一段：报名 → 审核）。
+
+分两层：
+
+1. **老表 1:1 兼容层**（`PXBM` / `PXBM_PHOTO` / `PXBM_YYYY`）
+   列名、宽度、枚举全部照抄 Oracle `SGZ2` 数据字典（2026-12-29 只读导出
+   `all_tab_columns` + `all_col_comments`），Django 侧只做类型映射，不改语义。
+   这样老库数据可以直接灌进来，老系统的读写口径也不会踩空。
+
+2. **新域外围表**（`enroll_*`）
+   老表没有「退回」「材料明细」「审核依据」「操作审计」这些位，新增外围表承接；
+   发证编号生成属 M5，这里只把 `cert_state` / `cert_no` 两个动作位留空占位。
+
+枚举口径（来自老表列注释，实测分布见 docs）：
+- `pxbm.zt`    0=已报名，1=单位已回复，2=协会已核定通过
+- `pxbm_photo.zt` 0=未审核，1=审核通过，2=审核不通过
+- 报名扩展状态机 draft → submitted →（returned → submitted）→ approved，
+  与老 `zt` 的映射写在 `apps/enrollment/services.py`，不在模型里硬编。
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+def new_id() -> str:
+    """36 位主键，与老系统 ID 同宽（老系统用 GUID 字符串）。"""
+    return uuid.uuid4().hex
+
+
+# ---------------------------------------------------------------------------
+# 老表 1:1 兼容层
+# ---------------------------------------------------------------------------
+class PxbmBatch(models.Model):
+    """`PXBM_YYYY` 培训报名年（批次）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    yyyy = models.CharField("年度", max_length=4, null=True, blank=True, default="")
+    djc = models.CharField("第几次：01,02,...", max_length=2, null=True, blank=True, default="")
+    t1 = models.DateTimeField("培训报名时段1", null=True, blank=True)
+    t2 = models.DateTimeField("培训报名时段2", null=True, blank=True)
+    bz = models.CharField("备注", max_length=300, null=True, blank=True, default="")
+    addt = models.DateTimeField("添加时间", null=True, blank=True)
+    allow_pr = models.CharField("是否允许检测机构打印培训名单", max_length=1, null=True, blank=True, default="")
+    ks_tz = models.BinaryField("考试通知内容（word）", null=True, blank=True)
+    allow_disp_kstz = models.CharField("是否允许单位看到考试通知", max_length=1, null=True, blank=True, default="")
+    move_n = models.IntegerField("照片迁移次数", null=True, blank=True)
+
+    class Meta:
+        db_table = "pxbm_yyyy"
+        verbose_name = "培训报名年"
+        verbose_name_plural = "培训报名年"
+
+    def __str__(self) -> str:
+        return f"{self.yyyy or ''}-{self.djc or ''}"
+
+
+class PxbmRegistration(models.Model):
+    """`PXBM` 培训报名数据（每年一次，照片在 `PXBM_PHOTO`）。
+
+    53 列全部保留：新系统只写入其中的报名核心列，其余列留给老库数据与后续阶段。
+    `zt` 由状态机维护，不直接由页面改。
+    """
+
+    ZT_REGISTERED = "0"
+    ZT_UNIT_REPLIED = "1"
+    ZT_APPROVED = "2"
+    ZT_CHOICES = [
+        (ZT_REGISTERED, "已报名"),
+        (ZT_UNIT_REPLIED, "单位已回复"),
+        (ZT_APPROVED, "协会已核定通过"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    mid = models.CharField("pxbm_yyyy 的主键", max_length=36, null=True, blank=True, default="")
+    yyyy = models.CharField("年度", max_length=4, null=True, blank=True, default="")
+    djc = models.CharField("第几次", max_length=2, null=True, blank=True, default="")
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, null=True, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    age2 = models.IntegerField("报名时年龄", null=True, blank=True)
+    sgz_bh = models.CharField("上岗证编号", max_length=6, null=True, blank=True, default="")
+    pxzzh = models.CharField("培训证证号", max_length=36, null=True, blank=True, default="")
+    xl_code = models.CharField("学历代码", max_length=2, null=True, blank=True, default="")
+    xl = models.CharField("学历", max_length=60, null=True, blank=True, default="")
+    zc_code = models.CharField("职称代码", max_length=2, null=True, blank=True, default="")
+    zc = models.CharField("职称", max_length=36, null=True, blank=True, default="")
+    zy = models.CharField("专业", max_length=60, null=True, blank=True, default="")
+    area_code = models.CharField("地区代码（报名时）", max_length=2, null=True, blank=True, default="")
+    area_name = models.CharField("地区（报名时）", max_length=36, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID（报名时）", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名（报名时）", max_length=300, null=True, blank=True, default="")
+    km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
+    kmm = models.CharField("科目名", max_length=60, null=True, blank=True, default="")
+    is_fp = models.CharField("是否分批", max_length=1, null=True, blank=True, default="0")
+    is_zs = models.CharField("是否住宿", max_length=1, null=True, blank=True, default="0")
+    addt = models.DateTimeField("报名时间", null=True, blank=True)
+    notify_id = models.CharField("通知ID", max_length=36, null=True, blank=True, default="")
+    class_id = models.CharField("班级ID（协会核定后有值）", max_length=36, null=True, blank=True, default="")
+    zt = models.CharField(
+        "状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_REGISTERED
+    )
+    is_real_px = models.CharField("是否实际参加培训", max_length=1, null=True, blank=True, default="0")
+    bz = models.CharField("备注", max_length=200, null=True, blank=True, default="")
+    ks_yyyy = models.CharField("同科目同单位不及格考试年度", max_length=4, null=True, blank=True, default="")
+    kscj_id = models.CharField("KSGL_KSCJ_PXZ.id", max_length=36, null=True, blank=True, default="")
+    # 老列 NUMBER 未定精度，这里按 6 位整数 + 2 位小数落 DECIMAL(8,2)，够放分数
+    fs = models.DecimalField("理论培训分数", max_digits=8, decimal_places=2, null=True, blank=True)
+    fs2 = models.DecimalField("实际操作分数", max_digits=8, decimal_places=2, null=True, blank=True)
+    kq = models.CharField("考勤", max_length=1, null=True, blank=True, default="0")
+    jg = models.CharField("理论培训结果", max_length=1, null=True, blank=True, default="0")
+    op_zt = models.CharField("实际操作结果", max_length=1, null=True, blank=True, default="0")
+    real_op = models.CharField("实际操作内容", max_length=100, null=True, blank=True, default="")
+    real_op_dwid = models.CharField("实际操作单位ID", max_length=36, null=True, blank=True, default="")
+    real_op_t = models.DateTimeField("实际操作时间", null=True, blank=True)
+    imp_ty = models.CharField("导入类型", max_length=1, null=True, blank=True, default="")
+    is_cjtj = models.CharField("是否用于成绩统计", max_length=1, null=True, blank=True, default="")
+    is_use = models.CharField("is_use", max_length=1, null=True, blank=True, default="")
+    change_t = models.DateTimeField("变更时间", null=True, blank=True)
+    bz2 = models.CharField("导入备注", max_length=300, null=True, blank=True, default="")
+    down_n = models.IntegerField("down_n", null=True, blank=True)
+    allow_deal_to_pxz = models.CharField("allow_deal_to_pxz", max_length=1, null=True, blank=True, default="")
+    r_jg = models.CharField("地区协会抽验结果", max_length=1, null=True, blank=True, default="0")
+    is_up = models.CharField("is_up", max_length=1, null=True, blank=True, default="")
+    is_hit = models.CharField("is_hit", max_length=1, null=True, blank=True, default="")
+    plan_id = models.CharField("plan_id", max_length=36, null=True, blank=True, default="")
+    p_bj = models.CharField("p_bj", max_length=1, null=True, blank=True, default="")
+    is_confirm = models.CharField("is_confirm", max_length=1, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "pxbm"
+        verbose_name = "培训报名数据"
+        verbose_name_plural = "培训报名数据"
+        indexes = [
+            models.Index(fields=["dwid", "yyyy"], name="idx_pxbm_dw_yyyy"),
+            models.Index(fields=["sfzhm"], name="idx_pxbm_sfzhm"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm or ''} {self.kmm or ''}".strip()
+
+
+class PxbmPhoto(models.Model):
+    """`PXBM_PHOTO` 报名照片，主键即人员 `u_id`（同一次培训报名照片公用）。"""
+
+    ZT_PENDING = "0"
+    ZT_PASSED = "1"
+    ZT_REJECTED = "2"
+    ZT_CHOICES = [
+        (ZT_PENDING, "未审核"),
+        (ZT_PASSED, "审核通过"),
+        (ZT_REJECTED, "审核不通过"),
+    ]
+
+    TY_ADDU_PX = "addu_px"
+    TY_ADDU_KS = "addu_ks"
+    TY_PXBM = "pxbm"
+    TY_KSBM = "ksbm"
+
+    id = models.CharField("主键（人员ID）", max_length=36, primary_key=True, default=new_id)
+    xm = models.CharField("姓名", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    area_code = models.CharField("地区代码（报名时）", max_length=2, null=True, blank=True, default="")
+    area_name = models.CharField("地区名称（报名时）", max_length=32, null=True, blank=True, default="")
+    dwid = models.CharField("单位id（报名时）", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名称（报名时）", max_length=300, null=True, blank=True, default="")
+    photo = models.BinaryField("照片内容", null=True, blank=True)
+    zt = models.CharField(
+        "照片审核状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_PENDING
+    )
+    addt = models.DateTimeField("照片提交时间", null=True, blank=True)
+    ty = models.CharField("类型", max_length=32, null=True, blank=True, default=TY_PXBM)
+    edit_t = models.DateTimeField("修改时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "pxbm_photo"
+        verbose_name = "培训报名照片"
+        verbose_name_plural = "培训报名照片"
+
+    def __str__(self) -> str:
+        return f"{self.xm or ''} 照片"
+
+
+# ---------------------------------------------------------------------------
+# 新域外围表
+# ---------------------------------------------------------------------------
+class UnitAccount(models.Model):
+    """机构账号 → 单位绑定。
+
+    老系统用 `DW` 表 + 账号口令字段，新系统先只做「一个登录账号对应一个单位」，
+    有了它才能做机构侧的可见性隔离（只能看/改本单位报名）。
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="enroll_unit",
+        verbose_name="登录账号",
+    )
+    dwid = models.CharField("单位ID", max_length=36)
+    dwm = models.CharField("单位名称", max_length=300)
+    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_unit_account"
+        verbose_name = "机构账号绑定"
+        verbose_name_plural = "机构账号绑定"
+
+    def __str__(self) -> str:
+        return f"{self.user} → {self.dwm}"
+
+
+class Application(models.Model):
+    """报名扩展：老表放不下的状态与动作位。
+
+    与 `pxbm` 一行 1:1（一人一科目一条报名），状态机与老 `zt` 的映射见 services。
+    公示只是**状态字段**，系统不做 7 天时间卡点；一键发证/撤证属 M5，这里只留位。
+    """
+
+    STATE_DRAFT = "draft"
+    STATE_SUBMITTED = "submitted"
+    STATE_RETURNED = "returned"
+    STATE_APPROVED = "approved"
+    STATE_CHOICES = [
+        (STATE_DRAFT, "草稿"),
+        (STATE_SUBMITTED, "已提交待审核"),
+        (STATE_RETURNED, "已退回"),
+        (STATE_APPROVED, "审核通过"),
+    ]
+
+    PUBLICITY_NONE = "none"
+    PUBLICITY_PUBLISHED = "published"
+    PUBLICITY_WITHDRAWN = "withdrawn"
+    PUBLICITY_CHOICES = [
+        (PUBLICITY_NONE, "未公示"),
+        (PUBLICITY_PUBLISHED, "已公示"),
+        (PUBLICITY_WITHDRAWN, "已撤下公示"),
+    ]
+
+    CERT_NOT_ISSUED = "not_issued"
+    CERT_ISSUED = "issued"
+    CERT_REVOKED = "revoked"
+    CERT_CHOICES = [
+        (CERT_NOT_ISSUED, "未发证"),
+        (CERT_ISSUED, "已发证"),
+        (CERT_REVOKED, "已撤证"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    pxbm = models.OneToOneField(
+        PxbmRegistration,
+        on_delete=models.CASCADE,
+        db_column="pxbm_id",
+        related_name="application",
+        verbose_name="报名记录",
+    )
+    batch = models.ForeignKey(
+        PxbmBatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="batch_id",
+        related_name="applications",
+        verbose_name="报名批次",
+    )
+    state = models.CharField(
+        "报名状态", max_length=16, choices=STATE_CHOICES, default=STATE_DRAFT
+    )
+    submitted_at = models.DateTimeField("提交时间", null=True, blank=True)
+    reviewed_at = models.DateTimeField("最近审核时间", null=True, blank=True)
+    return_count = models.PositiveSmallIntegerField("退回次数", default=0)
+
+    publicity_state = models.CharField(
+        "公示状态", max_length=16, choices=PUBLICITY_CHOICES, default=PUBLICITY_NONE
+    )
+    publicity_batch = models.CharField("公示批次", max_length=64, blank=True, default="")
+    # M5 预留的人工动作位：本段不生成证号，字段保持空
+    cert_state = models.CharField(
+        "发证状态", max_length=16, choices=CERT_CHOICES, default=CERT_NOT_ISSUED
+    )
+    cert_no = models.CharField("证书编号（M5 生成）", max_length=64, blank=True, default="")
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="created_by_id",
+        related_name="enroll_created",
+        verbose_name="创建人",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_application"
+        verbose_name = "报名扩展"
+        verbose_name_plural = "报名扩展"
+        indexes = [
+            models.Index(fields=["state"], name="idx_enroll_app_state"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.pxbm_id} [{self.state}]"
+
+
+class Material(models.Model):
+    """报名材料（照片以外的证明材料）。
+
+    照片沿用老 `PXBM_PHOTO`（一人一张），这里放学历/职称/工作证明等附件，
+    协会逐件审核通过/不通过，审核结论进 `ReviewRecord` 与 `AuditLog`。
+    """
+
+    KIND_PHOTO = "photo"
+    KIND_EDUCATION = "education"
+    KIND_TITLE = "title"
+    KIND_WORK = "work"
+    KIND_OTHER = "other"
+    KIND_CHOICES = [
+        (KIND_PHOTO, "证件照"),
+        (KIND_EDUCATION, "学历证明"),
+        (KIND_TITLE, "职称证明"),
+        (KIND_WORK, "工作证明"),
+        (KIND_OTHER, "其他材料"),
+    ]
+
+    STATE_PENDING = "pending"
+    STATE_PASSED = "passed"
+    STATE_REJECTED = "rejected"
+    STATE_CHOICES = [
+        (STATE_PENDING, "待审核"),
+        (STATE_PASSED, "已通过"),
+        (STATE_REJECTED, "不通过"),
+    ]
+
+    STORAGE_FS = "fs"
+    STORAGE_DB = "db"
+    STORAGE_CHOICES = [(STORAGE_FS, "文件系统"), (STORAGE_DB, "数据库内联")]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.CASCADE,
+        db_column="application_id",
+        related_name="materials",
+        verbose_name="报名记录",
+    )
+    kind = models.CharField("材料类型", max_length=16, choices=KIND_CHOICES, default=KIND_OTHER)
+    file_name = models.CharField("文件名", max_length=255)
+    mime = models.CharField("MIME", max_length=64, blank=True, default="")
+    byte_size = models.PositiveIntegerField("字节数", default=0)
+    sha256 = models.CharField("内容 sha256", max_length=64, blank=True, default="")
+    storage = models.CharField(
+        "存储方式", max_length=8, choices=STORAGE_CHOICES, default=STORAGE_FS
+    )
+    object_key = models.CharField("对象键/路径", max_length=255, blank=True, default="")
+    state = models.CharField(
+        "材料状态", max_length=16, choices=STATE_CHOICES, default=STATE_PENDING
+    )
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="uploaded_by_id",
+        related_name="enroll_materials",
+        verbose_name="上传人",
+    )
+    uploaded_at = models.DateTimeField("上传时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_material"
+        verbose_name = "报名材料"
+        verbose_name_plural = "报名材料"
+        indexes = [models.Index(fields=["application", "state"], name="idx_enroll_mat_app")]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} {self.file_name}"
+
+
+class ReviewRecord(models.Model):
+    """审核记录：一次审核动作一行（报名单 / 材料 / 照片）。"""
+
+    TARGET_APPLICATION = "application"
+    TARGET_MATERIAL = "material"
+    TARGET_PHOTO = "photo"
+    TARGET_CHOICES = [
+        (TARGET_APPLICATION, "报名单"),
+        (TARGET_MATERIAL, "材料"),
+        (TARGET_PHOTO, "照片"),
+    ]
+
+    DECISION_APPROVE = "approve"
+    DECISION_RETURN = "return"
+    DECISION_CHOICES = [
+        (DECISION_APPROVE, "通过"),
+        (DECISION_RETURN, "退回/不通过"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.CASCADE,
+        db_column="application_id",
+        related_name="reviews",
+        verbose_name="报名记录",
+    )
+    target_type = models.CharField(
+        "审核对象", max_length=16, choices=TARGET_CHOICES, default=TARGET_APPLICATION
+    )
+    material = models.ForeignKey(
+        Material,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="material_id",
+        related_name="reviews",
+        verbose_name="材料",
+    )
+    decision = models.CharField("结论", max_length=16, choices=DECISION_CHOICES)
+    reason = models.TextField("理由", blank=True, default="")
+    # 依据：哪几份材料 / 哪批公示。一键发证时的「依据材料或公示批次」从这里取
+    basis = models.CharField("审核依据", max_length=200, blank=True, default="")
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="reviewer_id",
+        related_name="enroll_reviews",
+        verbose_name="审核人",
+    )
+    reviewed_at = models.DateTimeField("审核时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_review"
+        verbose_name = "审核记录"
+        verbose_name_plural = "审核记录"
+        indexes = [models.Index(fields=["application", "target_type"], name="idx_enroll_rev_app")]
+
+    def __str__(self) -> str:
+        return f"{self.get_target_type_display()} {self.get_decision_display()}"
+
+
+class AuditLog(models.Model):
+    """操作审计：谁、何时、做了什么、依据什么、状态从哪到哪。
+
+    状态流转（提交/通过/退回）就记在这张表的 `from_state`→`to_state` 上，
+    不再单独建一张流转表，避免同一次动作写两处。
+    """
+
+    ACTION_CREATE = "create"
+    ACTION_EDIT = "edit"
+    ACTION_SUBMIT = "submit"
+    ACTION_APPROVE = "approve"
+    ACTION_RETURN = "return"
+    ACTION_MATERIAL_UPLOAD = "material_upload"
+    ACTION_PHOTO_UPLOAD = "photo_upload"
+    ACTION_MATERIAL_PASS = "material_pass"
+    ACTION_MATERIAL_REJECT = "material_reject"
+    ACTION_PHOTO_PASS = "photo_pass"
+    ACTION_PHOTO_REJECT = "photo_reject"
+    ACTION_CHOICES = [
+        (ACTION_CREATE, "创建报名"),
+        (ACTION_EDIT, "修改报名"),
+        (ACTION_SUBMIT, "提交审核"),
+        (ACTION_APPROVE, "审核通过"),
+        (ACTION_RETURN, "退回"),
+        (ACTION_MATERIAL_UPLOAD, "上传材料"),
+        (ACTION_PHOTO_UPLOAD, "上传照片"),
+        (ACTION_MATERIAL_PASS, "材料通过"),
+        (ACTION_MATERIAL_REJECT, "材料不通过"),
+        (ACTION_PHOTO_PASS, "照片通过"),
+        (ACTION_PHOTO_REJECT, "照片不通过"),
+    ]
+
+    OBJECT_APPLICATION = "application"
+    OBJECT_MATERIAL = "material"
+    OBJECT_PHOTO = "photo"
+    OBJECT_CHOICES = [
+        (OBJECT_APPLICATION, "报名单"),
+        (OBJECT_MATERIAL, "材料"),
+        (OBJECT_PHOTO, "照片"),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    application = models.ForeignKey(
+        Application,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        db_column="application_id",
+        related_name="audits",
+        verbose_name="报名记录",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="actor_id",
+        related_name="enroll_audits",
+        verbose_name="操作人",
+    )
+    actor_name = models.CharField("操作人快照", max_length=150, blank=True, default="")
+    actor_unit = models.CharField("操作人单位快照", max_length=300, blank=True, default="")
+    action = models.CharField("动作", max_length=24, choices=ACTION_CHOICES)
+    object_type = models.CharField(
+        "对象类型", max_length=16, choices=OBJECT_CHOICES, default=OBJECT_APPLICATION
+    )
+    object_id = models.CharField("对象ID", max_length=36, blank=True, default="")
+    from_state = models.CharField("变更前状态", max_length=16, blank=True, default="")
+    to_state = models.CharField("变更后状态", max_length=16, blank=True, default="")
+    basis = models.CharField("依据（材料/公示批次）", max_length=200, blank=True, default="")
+    detail = models.JSONField("详情", default=dict, blank=True)
+    ip = models.CharField("来源 IP", max_length=45, blank=True, default="")
+    created_at = models.DateTimeField("操作时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_audit"
+        verbose_name = "报名操作审计"
+        verbose_name_plural = "报名操作审计"
+        indexes = [
+            models.Index(fields=["application", "created_at"], name="idx_enroll_audit_app"),
+            models.Index(fields=["action"], name="idx_enroll_audit_action"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.actor_name or '匿名'} {self.get_action_display()}"

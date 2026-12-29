@@ -202,6 +202,55 @@ Copy-Item .env.example .env
 - 撤证口径：落在 8D65 科目子表 `tableField_lolhb68u` 的 A 类 `selectField_lzqrty1n` / B 类 `selectField_lzqrty1o`，主表状态字段没有「已撤证」；老服务 `views.py` 只读 8D65（L71/L213/L263/L292）与报名信息表单，不读 D943 科目表
 - 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒；宜搭查询同样按身份证做 300 秒缓存
 
+## 培训报名：机构填报 → 协会审核（M4 第一段）
+
+入口 `/enroll/`，登录入口 `/accounts/login/`（机构与协会共用；登出 `/accounts/logout/`）。
+
+**表结构（兼容优先：核心域老表 1:1 + 外围新表）**
+
+| 表 | 性质 | 说明 |
+|---|---|---|
+| `pxbm` | 老表 1:1 | 53 列，列名/宽度/枚举照抄 Oracle `SGZ2.PXBM`（2026-12-29 只读导出数据字典），新系统只写报名核心列 |
+| `pxbm_photo` | 老表 1:1 | 12 列，主键即人员 `u_id`，一人一张照片；`zt` 0=未审核 / 1=通过 / 2=不通过 |
+| `pxbm_yyyy` | 老表 1:1 | 11 列，培训报名年（批次）；机构填报时选批次，`mid` 回填到 `pxbm` |
+| `enroll_application` | 新表 | 与 `pxbm` 一行 1:1：状态机、退回次数、公示状态、`cert_state`/`cert_no`（M5 发证动作位，本段恒为未发证/空号） |
+| `enroll_material` | 新表 | 照片以外的证明材料（学历/职称/工作/其他），逐件审核 |
+| `enroll_review` | 新表 | 审核记录：对象（报名单/材料/照片）、结论、理由、依据、审核人、时间 |
+| `enroll_audit` | 新表 | 操作审计：谁、何时、动作、对象、`from_state → to_state`、依据（材料清单 / 公示批次）、IP |
+| `enroll_unit_account` | 新表 | 登录账号 → 单位绑定（可见性隔离靠它，机构只能看本单位 `pxbm.dwid`） |
+
+**状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
+
+| 新状态 | 含义 | 老表 `pxbm.zt` |
+|---|---|---|
+| `draft` | 草稿 | `0` 已报名 |
+| `submitted` | 已提交待审核 | `1` 单位已回复（新系统语义：机构已提交） |
+| `returned` | 已退回（可改再提交） | `0` 已报名 |
+| `approved` | 审核通过 | `2` 协会已核定通过 |
+
+- 提交前置：必须有照片且照片未判不通过；审核通过前置：照片已通过 + 无待审材料（顺序：先审照片与材料，再给报名单结论）
+- 退回必须写理由；退回后机构可改可补材料再提交，`return_count` 累加
+- 公示只是一个状态字段（`publicity_state`），系统不做 7 天定时/到期校验；一键发证、一键撤证属 M5，`cert_state`/`cert_no` 只留位不生成号
+- 年龄口径按老系统实测：男 ≥65、女 ≥60 不能报名（身份证与所选性别必须一致，年龄由身份证推算）
+
+**测试与自验**
+
+```powershell
+# 单测走本地 SQLite 内存库：RDS 的 pxbm_app 无建库权限，建 test_ 库会被 1044 拒绝
+$env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe manage.py test
+
+# 真实链路自验（只写演练库）：填报→传照片→传材料→提交→照片通过→材料通过→核定通过
+.\.venv\Scripts\python.exe _legacy_tmp\e2e_enrollment.py   # 该脚本不入库
+```
+
+**已知缺口（须业务/方案确认）**
+
+- 方案 §4.10「兼容优先」原文不在 `docs/`，本次老表口径以 Oracle 数据字典（`all_tab_columns` + `all_col_comments`）与实测枚举分布为准
+- 老列 `NUMBER` 无精度，`fs`/`fs2` 落 `DECIMAL(8,2)`；`NUMBER` 型 `age2`/`down_n` 落 `INTEGER`——与 Oracle 原始精度不完全等价
+- `PXBM.JG` 实测存在注释里没有的取值 `4`（89 行），来源待业务确认；本科段不写 `jg`
+- 科目代码/名称暂为手填，未接 `CONFIG_PXBM_ALLOW_KM` / `CONFIG_PXBM_KM_CODE_BJ`；班级分配（`PXBM_CLASS` / `pxbm.class_id`）属后续阶段
+- 账号体系仅做「账号→单位绑定 + 协会审核组」，未接统一认证；材料存本地 `MEDIA_ROOT`，未接 OSS
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

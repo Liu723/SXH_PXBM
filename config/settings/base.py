@@ -64,6 +64,8 @@ INSTALLED_APPS = [
     "apps.archive",
     # 老系统 SOAP 兼容层（SgzData 契约复刻），见方案 §4.5
     "apps.compat",
+    # 培训报名：机构填报 → 协会审核（M4 第一段，老表 1:1 兼容）
+    "apps.enrollment",
 ]
 
 MIDDLEWARE = [
@@ -147,6 +149,11 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
+
+# 报名/审核的登录入口（Django 内置 login/logout 视图）
+LOGIN_URL = "/accounts/login/"
+LOGIN_REDIRECT_URL = "/enroll/"
+LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"
