@@ -1563,14 +1563,19 @@ class CertificateSubject(models.Model):
         (SOURCE_LEGACY, "老证迁移"),
     ]
 
-    # 科目代际：新培训发证（分 A/B 类）/ 继续教育换证（无类别）/ 上一版培训证科目
+    # 科目代际：新培训发证（分 A/B 类）/ 继续教育换证（无类别）/ 上一版培训证科目 /
+    # 旧合格证（2007–2017）/ 上岗证 —— 后两代只做历史留存，不参与换证与出证
     KIND_CERT = "cert"
     KIND_RENEW = "renew"
     KIND_PREV = "prev"
+    KIND_HGZ_OLD = "hgz_old"
+    KIND_SGZ = "sgz"
     KIND_CHOICES = [
         (KIND_CERT, "新培训发证"),
         (KIND_RENEW, "继续教育换证"),
         (KIND_PREV, "上一版培训证科目"),
+        (KIND_HGZ_OLD, "旧合格证科目"),
+        (KIND_SGZ, "上岗证"),
     ]
 
     id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
