@@ -35,18 +35,22 @@
     </form>
     {% endif %}
     <span class="muted">
-      报名 {{ enrollments|length }} 人｜结果=完成 {{ done_count }} 人｜已换证 {{ renewed_count }} 人
+      报名 {{ enrollments|length }} 个科目｜结果=完成 {{ done_count }} 个科目｜已换证 {{ renewed_count }} 个科目
     </span>
   </div>
 </div>
 
 {% if batch.state == "enrolling" %}
 <div class="card" id="enroll">
-  <h2>报名（当前证书持有人，可重复报名 / 重新培训）</h2>
+  <h2>报名（上一版培训证科目，一人可报多个科目）</h2>
+  <div class="muted" style="margin-bottom:10px">
+    候选口径：上一版培训证编号非空、且尚未完成继续教育换证的**科目**。
+    同一人只要还有未转换科目就还在名单里（已有新证也不剔除）；已取消的老科目不进名单。
+  </div>
   <form method="get" class="inline-form">
     <div class="field" style="min-width:240px">
-      <label for="cand-q">搜索未报名人员</label>
-      <input id="cand-q" name="q" value="{{ keyword }}" placeholder="姓名 / 身份证号 / 合格证编号">
+      <label for="cand-q">搜索未报名科目</label>
+      <input id="cand-q" name="q" value="{{ keyword }}" placeholder="姓名 / 身份证号 / 上一版培训证编号 / 专业">
     </div>
     <button class="btn btn-ghost" type="submit">搜索</button>
   </form>
@@ -57,18 +61,25 @@
       <input id="enroll-major" name="major" value="{{ batch.major }}">
     </div>
     <table>
-      <thead><tr><th style="width:36px"></th><th>姓名</th><th>身份证号</th><th>合格证编号</th><th>当前单位</th></tr></thead>
+      <thead>
+        <tr>
+          <th style="width:36px"></th><th>姓名</th><th>身份证号</th>
+          <th>上一版培训证编号</th><th>上一版专业</th><th>换证后专业</th><th>当前单位</th>
+        </tr>
+      </thead>
       <tbody>
         {% for candidate in candidates %}
         <tr>
-          <td><input type="checkbox" name="certificate_id" value="{{ candidate.id }}"></td>
-          <td>{{ candidate.xm }}</td>
-          <td>{{ candidate.sfzhm }}</td>
-          <td>{{ candidate.hgz_no }}</td>
-          <td>{{ candidate.dwm|default:"待入职" }}</td>
+          <td><input type="checkbox" name="subject_id" value="{{ candidate.id }}"></td>
+          <td>{{ candidate.certificate.xm }}</td>
+          <td>{{ candidate.certificate.sfzhm }}</td>
+          <td>{{ candidate.prev_cert_no }}</td>
+          <td>{{ candidate.legacy_major|default:candidate.kmm }}</td>
+          <td>{{ candidate.kmm }}</td>
+          <td>{{ candidate.certificate.dwm|default:"待入职" }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="5" class="muted">没有可报名的人员（证书都已报名或没有有效证书）。</td></tr>
+        <tr><td colspan="7" class="muted">没有可报名的科目（都已转换或都已报名）。</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -78,12 +89,13 @@
 {% endif %}
 
 <div class="card" id="results">
-  <h2>报名名单与培训结果</h2>
+  <h2>报名名单与培训结果（按科目）</h2>
   <table>
     <thead>
       <tr>
-        <th>姓名</th><th>身份证号</th><th>合格证编号</th><th>专业</th>
-        <th>培训结果</th><th>学分</th><th>培训日期</th><th>换证</th><th>操作</th>
+        <th>姓名</th><th>身份证号</th><th>上一版培训证编号</th>
+        <th>上一版专业</th><th>换证后专业</th><th>培训结果</th><th>学分</th>
+        <th>培训日期</th><th>换证</th><th>操作</th>
       </tr>
     </thead>
     <tbody>
@@ -91,14 +103,17 @@
       <tr>
         <td>{{ row.xm }}</td>
         <td>{{ row.sfzhm }}</td>
-        <td>{{ row.hgz_no }}</td>
-        <td>{{ row.major|default:"—" }}</td>
+        <td>{{ row.hgz_no|default:"—" }}</td>
+        <td>{{ row.subject.legacy_major|default:row.subject_name }}</td>
+        <td>{{ row.subject.kmm|default:"—" }}</td>
         <td>{{ row.get_result_display }}</td>
         <td>{{ row.credit|default:"—" }}</td>
         <td>{{ row.trained_at|date:"Y-m-d"|default:"—" }}</td>
         <td>
           {% if row.renewed_at %}
           <span class="badge badge-success">已换证</span>
+          {% elif row.subject.converted_at %}
+          <span class="badge badge-success">已在其它批次转换</span>
           {% else %}
           <span class="badge badge-pending">未换证</span>
           {% endif %}
@@ -119,7 +134,7 @@
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="9" class="muted">本批次还没有报名人员。</td></tr>
+      <tr><td colspan="10" class="muted">本批次还没有报名科目。</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -128,14 +143,15 @@
 <div class="card" id="run">
   <h2>一键批量换证</h2>
   <div class="muted" style="margin-bottom:10px">
-    对「培训结果=完成且尚未换证」的人批量换证：沿用原编号与原版本、换证次数 +1、
-    自动写一条「继续教育」变更记录（含专业与学分）并重出 PDF。逐人明细留档，失败可重试。
+    对「培训结果=完成且尚未转换」的**科目**逐条换证：只转这些科目，
+    未完成科目留在上一版培训证侧；沿用原编号与原版本、同一人同批换证次数只 +1、
+    自动写一条「继续教育」变更记录（含上一版科目与学分），并只渲染当代科目重出 PDF。
   </div>
   <form method="post" action="{% url 'enrollment:edu-run' batch.id %}">
     {% csrf_token %}
     <button class="btn btn-primary" type="submit" {% if not can_run %}disabled{% endif %}>一键批量换证</button>
     <span class="muted">
-      待换证 {{ done_count }} 人
+      待换证 {{ done_count }} 个科目
       {% if batch.state == "draft" %}（批次未开放报名，不能换证）{% endif %}
     </span>
   </form>

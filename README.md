@@ -624,7 +624,7 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 | 表 | 说明 |
 |---|---|
 | `enroll_edu_batch` | 继续教育批次：`batch_no` 形如 `JXJY2026-01`、年度、默认专业、三态（draft/enrolling/closed）、开放/截止时间 |
-| `enroll_edu_enrollment` | 报名：`(batch, certificate)` 唯一，`result` 五值、`credit`、`trained_at`、`state`（enrolled/trained）、`renewed_at` / `renewed_task` 防重复换证 |
+| `enroll_edu_enrollment` | 报名：`(batch, certificate)` 唯一（**M9 起改为 `(batch, subject)` 科目粒度**，见下节）、`result` 五值、`credit`、`trained_at`、`state`（enrolled/trained）、`renewed_at` / `renewed_task` 防重复换证 |
 | `enroll_edu_task` | 批量换证任务：`state`（running/success/partial/failed）、`total/success/failed`、起止时间 |
 | `enroll_edu_task_item` | 任务明细：一人一行，`state`（pending/success/failed）、`attempts`、`error`、`renewed_at`；`(task, enrollment)` 唯一 |
 
@@ -633,8 +633,8 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 | 服务（[services.py](apps/enrollment/services.py)） | 说明 |
 |---|---|
 | `create_edu_batch()` / `set_edu_batch_state()` | 批次号按年度自增；状态只能 未开放 → 报名中 → 已截止，已截止可重新开放补报 |
-| `edu_candidates()` | 报名对象 = 当前证书持有人（证书有效且有未撤销科目），排除本批次已报名 |
-| `enroll_edu()` | 批量报名；同批次重复勾选按跳过；换批次可重新报名 |
+| `edu_candidates()` | 报名对象 = 当前证书持有人（证书有效且有未撤销科目），排除本批次已报名（**M9 起改为上一版培训证科目行**） |
+| `enroll_edu()` | 批量报名；同批次重复勾选按跳过；换批次可重新报名（**M9 起按科目报名**） |
 | `record_edu_result()` | 五值结果 + 学分 + 培训日期；改回「未培训」会清掉培训日期 |
 | `run_edu_renewal()` | 只对「结果=完成且尚未换证」的人建任务；**逐人换证 + 重出 PDF 在同一事务**，失败整条回滚，不会出现「次数 +1 但没 PDF」 |
 | `retry_edu_task()` | 只重跑失败明细；已成功的不会重复换证（报名行 `renewed_at` 拦重跑） |
@@ -673,6 +673,93 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - 任务在请求内同步执行（逐人渲染 PDF），没有后台队列；人数上千时需要换任务队列
 - 「未完成 / 缺堂 / 违纪」只记录不过滤：这些人不能换证，但系统不自动发起补培
 - 学分只存文本，不校验数值范围（现网也是文本）
+
+## 继续教育：候选与换证改为科目粒度（M9 返工）
+
+M8 的报名粒度是「一人一证」，会把整证一起换掉。按业务复述（2026-12-29）返工为**科目粒度**，
+口径直接对齐宜搭 D943「培训合格证科目」表单：
+
+- D943「证书编号」字段（`textField_lolgjaqs`）存的是**上一版培训证编号**；
+  该字段非空 = 这个人在上一版培训证上有这些**人员科目**；
+- 候选 = 该字段非空**且尚未转换**的**科目行**：同一人只要还有未转换科目就必须在名单里，
+  **不会因为已经有新证而被剔除**；
+- 换证只转本批「完成」的科目，未完成科目留在培训证侧，**禁止整证换证**；
+- 本人后来新考科目发新证时沿用原证书编号，新证只显示新考 / 新转换的科目；
+- 老专业按映射表归一（`见证取样检测（通用）` 一对多 → 建筑材料及构配件 / 市政工程材料 / 道路工程），
+  新标准已取消（`建筑智能化系统工程质量检测`）或识别不了的科目**不换证、不进名单**。
+
+### 模型与迁移（`0010_m9_edu_subject`）
+
+| 表 | 变更 |
+|---|---|
+| `enroll_certificate_subject` | 新增 `prev_cert_no`（上一版培训证编号，非空即旧科目行）、`legacy_major`（映射前的老专业名）、`converted_at` / `converted_batch`（转换时间与批次）；唯一约束改为 `(certificate, prev_cert_no, km_code, kmm, category)`；新增 `(prev_cert_no, converted_at)` 索引 |
+| `enroll_edu_enrollment` | 新增 `subject` 外键，报名粒度改为**科目**；唯一约束由 `(batch, certificate)` 改为 `(batch, subject)` |
+| `enroll_audit_log` | 新增动作 `legacy_import`（上一版培训证科目迁入） |
+
+老专业映射表落在 [legacy_major.py](apps/enrollment/legacy_major.py)，来自宜搭 `subject_alias`
+（`major_map` + 专业类别映射表 + D943 600 条抽样的 26 种写法 + 老库 `PXZ_INFO` 10 类），
+四种匹配类型 `exact` / `multi_or` / `name_variant` / `deprecated` 与原 json 一致。
+
+### 服务与页面
+
+| 服务（[services.py](apps/enrollment/services.py)） | 说明 |
+|---|---|
+| `edu_candidates()` | 候选 = `prev_cert_no` 非空 + `converted_at` 为空 + 证书有效，排除本批次已报名科目；返回**科目行** |
+| `enroll_edu()` | 按科目报名，非旧科目一律跳过；同一人同批可以多条（一个科目一条） |
+| `convert_edu_subject()` | 科目级换证：只转一条科目，映射出的每个现行专业各出一行当代科目（`prev_cert_no` 为空）；旧行写 `converted_at` / `converted_batch` 后**保留**；同一人同批 `renew_count` 只 +1；编号与版本不动 |
+| `run_edu_renewal()` | 只对「结果=完成 + 未转换 + 旧科目」的科目建任务，逐条换证 + 重出 PDF 同一事务 |
+| `renew_by_education()` | 证书上还有未转换旧科目时**直接拒绝**（提示「禁止整证换证」）；无旧科目的证书行为不变（M5 契约） |
+| `import_prev_subjects()` / `manage.py import_prev_subjects` | 把上一版培训证灌成旧科目行：读 `archive.legacy_certificate`（`cert_generation='pxz'`），也接受直接给行数据；已取消 / 未识别科目跳过；幂等；禁止对生产库执行 |
+
+PDF：`cert_pdf.active_subjects()` 只取 `prev_cert_no=""` 的当代科目，旧科目不上证；
+证书上只有未转换旧科目时，对外单条接口返回「上一版培训证科目尚未完成继续教育换证，暂不能出证」。
+
+页面：批次详情改成**科目表**（上一版培训证编号 / 上一版专业 / 换证后专业 / 结果 / 换证状态），
+候选勾选按科目；任务明细增加「上一版科目」列。
+
+### 测试（新增 6 项，共 96 项全绿）
+
+- 已有新证、仍有未转换科目的人**仍在候选名单**；
+- 部分科目换证后**其余科目仍在名单**（未完成科目不被换掉，下一批还能报）；
+- **整证换证被拒**：单证入口 `renew_by_education()` 与科目级入口都拒绝；
+- 一对多映射生成 3 个当代科目，同批 `renew_count` 只 +1；
+- PDF 只渲染当代科目；
+- 上一版培训证迁入幂等 + 已取消科目跳过。
+
+### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）
+
+迁移 `0010_m9_edu_subject` 已在演练库应用；`import_prev_subjects` 从 `legacy_certificate`
+（pxz）迁入 20 条老培训证、20 个科目行（`--dry-run` 可先核对映射）。
+
+```text
+[协会] 批量报名（按科目） 200 报名数=2 提示=是
+[协会] 登记培训结果 继续教育甲 见证取样检测（通用） 200 结果=完成 学分=24 state=trained
+[协会] 登记培训结果 继续教育乙 室内环境质量检测 200 结果=完成 学分=24 state=trained
+[协会] 一键批量换证 200 任务=689b5d02 state=partial 目标=2 成功=1 失败=1
+  明细 继续教育乙 室内环境质量检测 换证失败 尝试=1 原因=未找到人员照片
+  明细 继续教育甲 见证取样检测（通用） 换证成功 尝试=1 原因=-
+[协会] 甲换证 renew_count=1 编号=浙质检900001（沿用） PDF=有
+       变更记录=继续教育换证：见证取样检测（通用） → 建筑材料及构配件、市政工程材料、道路工程（24 学分）；沿用编号 浙质检900001
+  甲当代科目=['市政工程材料', '建筑材料及构配件', '道路工程'] 未转换科目=['钢结构工程检测']
+[协会] 第二批候选 200 含未转换科目=是 含已转换科目=否
+[协会] 整证换证入口（应被拒）提示=是
+[协会] 失败重试 200 state=success 成功=2 失败=0 乙 renew_count=1 PDF=有
+[接口] 单条换证接口保持不变 code=200 data=http://127.0.0.1/enroll/cert-pdf/330101199505051234/
+```
+
+演练用 `CERT_PDF_CONVERTER=apps.enrollment.cert_pdf.placeholder_convert`（本机无 LibreOffice），
+生产仍走 `soffice_convert`。
+
+### 口径核对结论（只读探查，2026-12-29）
+
+- D943 总数 `totalCount=169,621`；
+- **「证书编号非空」拿不到精确计数**：`is_not` 空返回 0、空值 `eq` 被忽略返回全量；
+  抽样 10 页 × 100 = 1000 行里 23 行非空（≈2.3%，按此粗估约 3.9k，**仅估计**）；
+- 非空行特征：`发证类型(迁移)` = pxz/mid、发证日期 2019–2024、证书编号 = 该人 8D65 的「证书编号」；
+  换证日期与证书状态为空；
+- 换证后 D943 字段**保留不清空**：已换新证的 4 人仍有旧行；换证动作生成的是**新行**
+  （带换证日期、专业为规范化新名），旧行不动；
+- 因此单独看该字段**不能**判断是否已转换，必须逐科目比对映射后的专业是否已有新证科目 / 已转换行。
 
 ## 迁移红线（重要）
 

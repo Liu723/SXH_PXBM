@@ -53,7 +53,7 @@ from .models import (
     UnitAccount,
     new_id,
 )
-from . import cert_pdf, cert_storage
+from . import cert_pdf, cert_storage, legacy_major
 
 ASSOCIATION_GROUP = "协会审核"
 
@@ -1544,14 +1544,28 @@ def issue_certificates(
 def renew_by_education(
     id_no: str, *, actor, edu_major: str = "", credit: str = "", ip: str = ""
 ) -> Certificate:
-    """继续教育换证：沿用原证书版本与编号，不重新取号。"""
+    """继续教育换证（单证入口）：沿用原证书版本与编号，不重新取号。
+
+    M9 起**禁止整证换证**：证书上只要还有「上一版培训证编号非空且尚未转换」的科目，
+    这个入口就直接拒绝——必须走科目级的继续教育批次（`convert_edu_subject`），
+    否则会把本批没完成培训的旧科目一起换掉。没有旧科目的证书行为不变（M5 契约）。
+    """
     value = (id_no or "").strip().upper()
     if not value:
         raise ValidationError("缺少身份证号")
     cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
     if cert is None:
         raise ValidationError("该身份证还没有证书，换证前需先完成首次发证")
-    subjects = list(cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED))
+    pending = cert.subjects.filter(prev_cert_no__gt="", converted_at__isnull=True)
+    if pending.exists():
+        names = "、".join(row.legacy_major or row.kmm for row in pending[:5])
+        raise ValidationError(
+            f"该证书还有上一版培训证科目未转换（{names}），禁止整证换证："
+            "请到「继续教育批次」按科目换证，只转本批完成的科目"
+        )
+    subjects = list(
+        cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED).filter(prev_cert_no="")
+    )
     if not subjects:
         raise ValidationError("该证书没有有效科目，不能换证")
 
@@ -1639,6 +1653,9 @@ def gen_single_certificate(id_no: str, *, actor=None, ip: str = "") -> dict:
     key = cert_storage.pdf_key(value)
     subjects = cert_pdf.active_subjects(cert)
     if not subjects:
+        # 还有上一版培训证科目没转换：不是撤证，而是「暂时没有可上证的当代科目」
+        if cert.subjects.filter(prev_cert_no__gt="", converted_at__isnull=True).exists():
+            raise ValidationError("上一版培训证科目尚未完成继续教育换证，暂不能出证")
         # 现网：清单为空 → 删 PDF 并返回「撤证成功」
         storage.delete(key)
         _audit(
@@ -2444,12 +2461,18 @@ def import_cert_changes(payload: bytes, *, actor, ip: str = "") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 继续教育批次与一键批量换证（M8）
+# 继续教育批次与一键批量换证（M8，M9 改为科目粒度）
 #
 # 现网链路是「Excel 名单 → 脚本换证 → redis 队列出 PDF」三段人工操作；
-# 这里收敛为一个批次任务：建批次 → 报名（当前证书持有人，可重复报名）→
-# 登记培训结果（五值）→ 一键批量换证（沿用编号/版本、次数 +1、写「继续教育」
-# 变更记录、重出 PDF），明细逐人落库，失败可重试。
+# 这里收敛为一个批次任务：建批次 → 按**上一版培训证科目**报名 →
+# 登记培训结果（五值）→ 一键批量换证（只转本批完成的科目，沿用编号/版本、
+# 写「继续教育」变更记录、只渲染当代科目重出 PDF），明细逐科目落库，失败可重试。
+#
+# M9 返工口径（宜搭 D943「证书编号」非空 = 上一版培训证的人员科目）：
+# - 候选是科目行，不是人：同一人还有未转换科目就还在名单里，不因已有新证剔除；
+# - 换证只转本批「完成」的科目，未完成科目留在培训证侧，**禁止整证换证**；
+# - 老专业按 `legacy_major` 映射成现行专业，映射不到（已取消/未识别）不换证。
+#
 # 对外 `GET /api/v1/association/gen_single_certificate` 行为不变。
 # ---------------------------------------------------------------------------
 EDU_RESULTS = {value for value, _ in EduEnrollment.RESULT_CHOICES}
@@ -2540,51 +2563,70 @@ def set_edu_batch_state(batch: EduBatch, state: str, *, actor, ip: str = "") -> 
 
 
 def edu_candidates(batch: EduBatch, keyword: str = "", *, limit: int = 500):
-    """报名对象 = 当前证书持有人（证书有效且还有未撤销科目），排除本批次已报名。"""
-    enrolled = EduEnrollment.objects.filter(batch=batch).values("certificate_id")
+    """报名对象 = **上一版培训证的科目行**（`prev_cert_no` 非空且尚未转换）。
+
+    口径来自宜搭 D943「证书编号」字段：该字段非空即「这个人有上一版培训证科目」。
+    一个人只要还有未转换科目就必须在名单里，不会因为已经有新证被剔除；
+    已转换的科目、本批次已报名的科目不再出现。
+    """
+    enrolled = EduEnrollment.objects.filter(batch=batch).values("subject_id")
     queryset = (
-        Certificate.objects.filter(state=Certificate.STATE_VALID)
-        .filter(
-            subjects__state__in=(
-                CertificateSubject.STATE_PRE_ISSUED,
-                CertificateSubject.STATE_ISSUED,
-            )
+        CertificateSubject.objects.filter(
+            prev_cert_no__gt="",
+            converted_at__isnull=True,
+            certificate__state=Certificate.STATE_VALID,
         )
         .exclude(id__in=enrolled)
-        .distinct()
-        .order_by("xm", "hgz_no")
+        .select_related("certificate")
+        .order_by("certificate__xm", "legacy_major")
     )
     text = (keyword or "").strip()
     if text:
         queryset = queryset.filter(
-            Q(xm__icontains=text) | Q(sfzhm__icontains=text) | Q(hgz_no__icontains=text)
+            Q(certificate__xm__icontains=text)
+            | Q(certificate__sfzhm__icontains=text)
+            | Q(prev_cert_no__icontains=text)
+            | Q(legacy_major__icontains=text)
+            | Q(kmm__icontains=text)
         )
     return queryset[:limit]
 
 
 @transaction.atomic
-def enroll_edu(batch: EduBatch, certificate_ids, *, actor, major: str = "", ip: str = "") -> dict:
-    """从「当前证书持有人」里批量报名；同一批次内重复勾选按跳过处理。"""
+def enroll_edu(batch: EduBatch, subject_ids, *, actor, major: str = "", ip: str = "") -> dict:
+    """按科目批量报名；只收上一版培训证科目，同批次重复勾选按跳过。
+
+    同一人在同一批次可以有多条报名（一个科目一条），换证时互不影响。
+    """
     if batch.state != EduBatch.STATE_ENROLLING:
         raise ValidationError("批次不在「报名中」，请先开放报名")
-    ids = [value for value in certificate_ids if value]
+    ids = [value for value in subject_ids if value]
     if not ids:
-        raise ValidationError("请先勾选要报名的人员")
-    certificates = list(Certificate.objects.filter(id__in=ids).order_by("xm"))
-    if not certificates:
-        raise ValidationError("勾选的人员都没有证书")
+        raise ValidationError("请先勾选要报名的科目")
+    subjects = list(
+        CertificateSubject.objects.select_related("certificate")
+        .filter(id__in=ids)
+        .order_by("certificate__xm")
+    )
+    if not subjects:
+        raise ValidationError("勾选的科目都不存在")
 
     created: list[EduEnrollment] = []
     skipped = 0
-    for cert in certificates:
+    for subject in subjects:
+        cert = subject.certificate
+        if not subject.prev_cert_no or subject.converted_at is not None:
+            skipped += 1
+            continue
         enrollment, is_new = EduEnrollment.objects.get_or_create(
             batch=batch,
-            certificate=cert,
+            subject=subject,
             defaults={
+                "certificate": cert,
                 "sfzhm": cert.sfzhm,
                 "xm": cert.xm,
-                "hgz_no": cert.hgz_no,
-                "major": (major or batch.major or "")[:60],
+                "hgz_no": subject.prev_cert_no,
+                "major": (major or batch.major or subject.kmm)[:60],
                 "enrolled_by": actor if getattr(actor, "pk", None) else None,
             },
         )
@@ -2602,9 +2644,10 @@ def enroll_edu(batch: EduBatch, certificate_ids, *, actor, major: str = "", ip: 
         to_state=batch.state,
         basis=batch.batch_no,
         detail={
-            "新增": len(created),
+            "新增科目": len(created),
             "跳过": skipped,
             "姓名": [row.xm for row in created][:20],
+            "科目": [row.subject_name for row in created][:20],
             "专业": (major or batch.major or ""),
         },
         ip=ip,
@@ -2623,7 +2666,7 @@ def record_edu_result(
     note: str = "",
     ip: str = "",
 ) -> EduEnrollment:
-    """登记继续教育培训结果（宜搭 `selectField_lol5numl` 五值）。"""
+    """登记继续教育培训结果（宜搭 `selectField_lol5numl` 五值），按科目登记。"""
     if result not in EDU_RESULTS:
         raise ValidationError("培训结果只能是未培训 / 完成 / 未完成 / 缺堂 / 违纪")
     from_state = enrollment.state
@@ -2651,12 +2694,232 @@ def record_edu_result(
         detail={
             "批次": enrollment.batch.batch_no,
             "姓名": enrollment.xm,
+            "科目": enrollment.subject_name,
             "培训结果": enrollment.get_result_display(),
             "学分": enrollment.credit,
         },
         ip=ip,
     )
     return enrollment
+
+
+def _current_subjects_of(cert: Certificate, names, *, category: str, now) -> list[CertificateSubject]:
+    """按映射结果生成/复用当代科目行（`prev_cert_no` 为空），置为已发证。"""
+    rows: list[CertificateSubject] = []
+    for name in names:
+        row = (
+            CertificateSubject.objects.select_for_update()
+            .filter(certificate=cert, prev_cert_no="", kmm=name, category=category)
+            .first()
+        )
+        if row is None:
+            row = CertificateSubject.objects.create(
+                certificate=cert,
+                km_code="",
+                kmm=name,
+                category=category,
+                state=CertificateSubject.STATE_ISSUED,
+                source=CertificateSubject.SOURCE_RENEW,
+                issued_at=now,
+            )
+        else:
+            row.state = CertificateSubject.STATE_ISSUED
+            row.issued_at = now
+            row.source = CertificateSubject.SOURCE_RENEW
+            row.save(update_fields=["state", "issued_at", "source", "updated_at"])
+        rows.append(row)
+    return rows
+
+
+@transaction.atomic
+def convert_edu_subject(enrollment: EduEnrollment, *, actor, ip: str = "") -> list[CertificateSubject]:
+    """把一个「上一版培训证科目」换成本批完成后的当代科目（科目级换证）。
+
+    - 只转这一条科目：映射出的每个现行专业各出一行当代科目（`prev_cert_no` 为空）；
+    - 旧行写 `converted_at` / `converted_batch` 后**保留**（培训证侧历史可查）；
+    - 同一人同一批次只累加一次换证次数（多科目同批不会把 `renew_count` 加多次）；
+    - 编号与版本都不动（沿用原证书编号），只写一条「继续教育」变更记录。
+    """
+    enrollment = EduEnrollment.objects.select_related("certificate").get(pk=enrollment.pk)
+    if not enrollment.subject_id:
+        raise ValidationError("报名记录没有对应科目，不能换证")
+    subject = CertificateSubject.objects.select_for_update().get(pk=enrollment.subject_id)
+    if not subject.prev_cert_no:
+        raise ValidationError("只能按科目换证：该科目不是上一版培训证科目，禁止整证换证")
+    if subject.converted_at is not None:
+        raise ValidationError(
+            f"科目「{subject.legacy_major or subject.kmm}」已换证，不能重复换证"
+        )
+
+    old_name = subject.legacy_major or subject.kmm
+    names = legacy_major.normalize_major(old_name)
+    if not names:
+        raise ValidationError(f"科目「{old_name}」新标准已取消或未识别，不能换证")
+
+    cert = Certificate.objects.select_for_update().get(pk=subject.certificate_id)
+    category = (subject.category or "A")[:2]
+    now = timezone.now()
+    first_in_batch = not CertificateSubject.objects.filter(
+        certificate=cert, converted_batch=enrollment.batch_id
+    ).exists()
+
+    rows = _current_subjects_of(cert, names, category=category, now=now)
+
+    subject.converted_at = now
+    subject.converted_batch = enrollment.batch
+    subject.save(update_fields=["converted_at", "converted_batch", "updated_at"])
+
+    if first_in_batch:
+        cert.renew_count += 1
+    cert.state = Certificate.STATE_VALID
+    cert.save(update_fields=["renew_count", "state", "updated_at"])
+
+    new_text = "、".join(f"{name}{category}" for name in names)
+    _record_cert_change(
+        cert,
+        actor=actor,
+        change_type=CertificateChange.TYPE_EDUCATION,
+        subjects=new_text,
+        edu_major=enrollment.major,
+        credit=enrollment.credit,
+        content=(
+            f"继续教育换证：{old_name} → {'、'.join(names)}"
+            + (f"（{enrollment.credit} 学分）" if enrollment.credit else "")
+            + f"；沿用编号 {cert.hgz_no}"
+        ),
+        ip=ip,
+    )
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_RENEW,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id=cert.id,
+        basis=cert.hgz_no,
+        detail={
+            "姓名": cert.xm,
+            "上一版培训证编号": subject.prev_cert_no,
+            "上一版科目": old_name,
+            "转换后科目": names,
+            "批次": enrollment.batch.batch_no,
+            "换证次数": cert.renew_count,
+        },
+        ip=ip,
+    )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 上一版培训证科目灌入（演练 / 正式切换按宜搭 D943 同口径迁入）
+# ---------------------------------------------------------------------------
+@transaction.atomic
+def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
+    """把上一版培训证人员灌成「旧科目行」（`prev_cert_no` 非空）。
+
+    `persons` 每项：`sfzhm` / `xm` / `prev_cert_no`（= 宜搭 D943「证书编号」）/
+    `dwm` / `dwid` / `area_code` / `area_name` / `issue_date` / `subjects`
+    （整格文本或列表，可含顿号）。
+
+    映射不到现行专业的老科目（新标准已取消 / 未识别）**不入库、不进候选**，
+    只在返回值里计数——它们留在老证侧可查，不参与换证。
+    """
+    people = 0
+    created = 0
+    existing = 0
+    skipped = 0
+    errors: list[str] = []
+
+    for person in persons:
+        sfzhm = (person.get("sfzhm") or "").strip().upper()
+        prev_no = (person.get("prev_cert_no") or "").strip()
+        if not sfzhm or not prev_no:
+            skipped += 1
+            errors.append(f"{person.get('xm') or sfzhm or '（空）'}：缺少身份证号或上一版培训证编号")
+            continue
+
+        raw = person.get("subjects") or []
+        raw_names = legacy_major.split_majors(raw) if isinstance(raw, str) else list(raw)
+        pairs: list[tuple[str, str]] = []
+        for item in raw_names:
+            mapped = legacy_major.normalize_major(item)
+            if not mapped:
+                skipped += 1
+                continue
+            for name in mapped:
+                if (item, name) not in pairs:
+                    pairs.append((item, name))
+        if not pairs:
+            continue
+
+        cert = Certificate.objects.select_for_update().filter(sfzhm=sfzhm).first()
+        if cert is None:
+            if Certificate.objects.filter(hgz_no=prev_no).exists():
+                skipped += 1
+                errors.append(f"{person.get('xm') or sfzhm}：证号 {prev_no} 已被其他证书占用")
+                continue
+            cert = Certificate.objects.create(
+                sfzhm=sfzhm,
+                xm=(person.get("xm") or "")[:32],
+                dwid=(person.get("dwid") or "")[:36],
+                dwm=(person.get("dwm") or "")[:300],
+                area_code=(person.get("area_code") or "")[:2],
+                area_name=(person.get("area_name") or "")[:36],
+                hgz_no=prev_no,
+                cert_no=prev_no,
+                source=Certificate.SOURCE_LEGACY,
+                note="上一版培训证迁入",
+            )
+        people += 1
+
+        issued_at = timezone.now()
+        issue_day = _parse_change_date(person.get("issue_date"))
+        if issue_day:
+            issued_at = timezone.make_aware(
+                datetime.combine(issue_day, datetime.min.time())
+            )
+        for old_name, name in pairs:
+            _row, is_new = CertificateSubject.objects.get_or_create(
+                certificate=cert,
+                prev_cert_no=prev_no,
+                km_code="",
+                kmm=name,
+                category="A",
+                defaults={
+                    "legacy_major": old_name[:60],
+                    "state": CertificateSubject.STATE_ISSUED,
+                    "source": CertificateSubject.SOURCE_LEGACY,
+                    "issued_at": issued_at,
+                    "note": "上一版培训证科目（待继续教育换证）",
+                },
+            )
+            if is_new:
+                created += 1
+            else:
+                existing += 1
+
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_LEGACY_IMPORT,
+        object_type=AuditLog.OBJECT_CERTIFICATE,
+        object_id="",
+        basis="上一版培训证科目迁入",
+        detail={
+            "人数": people,
+            "新增科目": created,
+            "已存在": existing,
+            "跳过": skipped,
+            "错误": errors[:10],
+        },
+        ip=ip,
+    )
+    return {
+        "people": people,
+        "created": created,
+        "existing": existing,
+        "skipped": skipped,
+        "errors": errors,
+    }
 
 
 def _refresh_edu_task(task: EduTask) -> EduTask:
@@ -2679,13 +2942,15 @@ def _refresh_edu_task(task: EduTask) -> EduTask:
 
 
 def _process_edu_item(item: EduTaskItem, *, task: EduTask, actor, ip: str = "") -> None:
-    """单个换证明细：换证 + 重出 PDF 放在一个事务里，失败整体回滚可重试。"""
+    """单条科目明细：科目换证 + 重出 PDF 放在一个事务里，失败整体回滚可重试。"""
     item.attempts += 1
     try:
         with transaction.atomic():
-            cert = renew_by_education(
-                item.sfzhm, actor=actor, edu_major=item.major, credit=item.credit, ip=ip
+            enrollment = EduEnrollment.objects.select_related("certificate").get(
+                pk=item.enrollment_id
             )
+            convert_edu_subject(enrollment, actor=actor, ip=ip)
+            cert = Certificate.objects.get(pk=item.certificate_id)
             pdf = cert_pdf.render_certificate_pdf(cert)
             storage = cert_storage.get_storage()
             storage.put(cert_storage.pdf_key(cert.sfzhm), pdf)
@@ -2728,18 +2993,24 @@ def _run_edu_items(task: EduTask, *, actor, ip: str = "") -> None:
 
 @transaction.atomic
 def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
-    """一键批量换证：培训结果=完成且尚未换证的人，逐人换证并重出 PDF。"""
+    """一键批量换证：本批「结果=完成」且尚未转换的**科目**逐条换证并重出 PDF。
+
+    未完成 / 缺堂 / 违纪的科目不换，继续留在培训证侧，下次批次再报名。
+    """
     if batch.state == EduBatch.STATE_DRAFT:
         raise ValidationError("批次还没开放报名，不能换证")
     targets = list(
         batch.enrollments.filter(
-            result=EduEnrollment.RESULT_DONE, renewed_at__isnull=True
+            result=EduEnrollment.RESULT_DONE,
+            renewed_at__isnull=True,
+            subject__prev_cert_no__gt="",
+            subject__converted_at__isnull=True,
         )
-        .select_related("certificate")
-        .order_by("xm")
+        .select_related("certificate", "subject")
+        .order_by("xm", "subject__legacy_major")
     )
     if not targets:
-        raise ValidationError("没有可换证的人员（需培训结果=完成且尚未换证）")
+        raise ValidationError("没有可换证的科目（需培训结果=完成且尚未转换）")
 
     task = EduTask.objects.create(
         batch=batch,
@@ -2771,7 +3042,7 @@ def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
         to_state=task.state,
         basis=batch.batch_no,
         detail={
-            "目标": task.total,
+            "目标科目": task.total,
             "成功": task.success,
             "失败": task.failed,
             "失败明细": [

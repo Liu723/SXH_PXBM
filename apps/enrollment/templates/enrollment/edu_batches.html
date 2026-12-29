@@ -4,8 +4,8 @@
 <div class="card">
   <h2>继续教育批次</h2>
   <div class="muted" style="margin-bottom:10px">
-    一轮继续教育建一个批次：开放报名 → 从「当前证书持有人」里报名（可重复报名、重新培训）→
-    登记培训结果（未培训 / 完成 / 未完成 / 缺堂 / 违纪）→ 一键批量换证。
+    一轮继续教育建一个批次：开放报名 → 按「上一版培训证的科目」报名（一人可多个科目）→
+    登记培训结果（未培训 / 完成 / 未完成 / 缺堂 / 违纪）→ 一键批量换证（只转完成的科目）。
   </div>
   <form method="post" action="{% url 'enrollment:edu-batch-create' %}" class="grid2">
     {% csrf_token %}
@@ -37,7 +37,7 @@
     <thead>
       <tr>
         <th>批次号</th><th>名称</th><th>年度</th><th>默认专业</th>
-        <th>状态</th><th>报名人数</th><th>创建时间</th><th>操作</th>
+        <th>状态</th><th>报名科目数</th><th>创建时间</th><th>操作</th>
       </tr>
     </thead>
     <tbody>

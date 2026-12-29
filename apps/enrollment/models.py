@@ -518,6 +518,7 @@ class AuditLog(models.Model):
     ACTION_EDU_RESULT = "edu_result"
     ACTION_EDU_TASK_RUN = "edu_task_run"
     ACTION_EDU_TASK_RETRY = "edu_task_retry"
+    ACTION_LEGACY_IMPORT = "legacy_import"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -563,6 +564,7 @@ class AuditLog(models.Model):
         (ACTION_EDU_RESULT, "登记继续教育结果"),
         (ACTION_EDU_TASK_RUN, "一键批量换证"),
         (ACTION_EDU_TASK_RETRY, "换证失败重试"),
+        (ACTION_LEGACY_IMPORT, "上一版培训证科目迁入"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -1534,6 +1536,11 @@ class CertificateSubject(models.Model):
 
     与老 `PXZ_INFO.KMM1..11` 的位宽表等价，但按行存，科目数不再受 11 个限制。
     `source` 记录这行怎么来的：首证 / 增科 / 换证 / 老证迁移。
+
+    上一版培训证科目（M9）：`prev_cert_no` 非空的行表示「这行属于上一版培训证」，
+    宜搭 D943「证书编号」字段就是它的来源。这类行只作为继续教育换证的**候选科目**，
+    不参与证书 PDF 渲染；换证只转本批「完成」的科目，未完成科目继续留在培训证侧。
+    转换完成后写 `converted_at` / `converted_batch`，行本身保留（历史可查）。
     """
 
     STATE_PRE_ISSUED = "pre_issued"
@@ -1584,6 +1591,22 @@ class CertificateSubject(models.Model):
     )
     practical_result = models.CharField("实操考核", max_length=24, blank=True, default="")
     issued_at = models.DateTimeField("发证时间", null=True, blank=True)
+    # 上一版培训证编号：宜搭 D943「证书编号」字段的口径，非空即「旧科目」行
+    prev_cert_no = models.CharField(
+        "上一版培训证编号", max_length=32, blank=True, default="", db_index=True
+    )
+    # 上一版专业名称原写法（如「见证取样检测（通用）」），映射前的值
+    legacy_major = models.CharField("上一版专业名称", max_length=60, blank=True, default="")
+    converted_at = models.DateTimeField("科目转换时间", null=True, blank=True)
+    converted_batch = models.ForeignKey(
+        "EduBatch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="converted_batch_id",
+        related_name="converted_subjects",
+        verbose_name="转换批次",
+    )
     note = models.CharField("备注", max_length=200, blank=True, default="")
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
@@ -1593,12 +1616,16 @@ class CertificateSubject(models.Model):
         verbose_name = "证书科目"
         verbose_name_plural = "证书科目"
         constraints = [
+            # 当代科目（prev_cert_no 为空）仍按「科目代码 + 类别」去重，语义与 M5 一致；
+            # 上一版培训证科目没有科目代码，用「上一版证号 + 专业名 + 类别」区分。
             models.UniqueConstraint(
-                fields=["certificate", "km_code", "category"], name="uniq_cert_subject"
+                fields=["certificate", "prev_cert_no", "km_code", "kmm", "category"],
+                name="uniq_cert_subject",
             )
         ]
         indexes = [
             models.Index(fields=["state"], name="idx_ecs_state"),
+            models.Index(fields=["prev_cert_no", "converted_at"], name="idx_ecs_prev_conv"),
         ]
 
     def __str__(self) -> str:
@@ -1798,7 +1825,12 @@ class EduBatch(models.Model):
 
 
 class EduEnrollment(models.Model):
-    """继续教育报名：一人（一张证）× 一个批次一行，可跨批次重复报名/重新培训。"""
+    """继续教育报名：**一个科目一行**（上一版培训证的科目行 × 批次）。
+
+    口径（M9 返工）：候选是「上一版培训证编号非空且尚未转换」的科目行，
+    同一人只要还有未转换科目就必须在名单里；换证只转本批「完成」的科目，
+    未完成科目继续留在培训证侧，不做整证换证。
+    """
 
     RESULT_UNTRAINED = "untrained"
     RESULT_DONE = "done"
@@ -1835,6 +1867,16 @@ class EduEnrollment(models.Model):
         db_column="certificate_id",
         related_name="edu_enrollments",
         verbose_name="证书",
+    )
+    # 报名粒度 = 科目行（上一版培训证科目）；同一人同批可以有多条
+    subject = models.ForeignKey(
+        CertificateSubject,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        db_column="subject_id",
+        related_name="edu_enrollments",
+        verbose_name="证书科目",
     )
     sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
     xm = models.CharField("姓名", max_length=32, blank=True, default="")
@@ -1876,9 +1918,7 @@ class EduEnrollment(models.Model):
         verbose_name = "继续教育报名"
         verbose_name_plural = "继续教育报名"
         constraints = [
-            models.UniqueConstraint(
-                fields=["batch", "certificate"], name="uniq_edu_batch_cert"
-            )
+            models.UniqueConstraint(fields=["batch", "subject"], name="uniq_edu_batch_subject")
         ]
         indexes = [
             models.Index(fields=["sfzhm"], name="idx_edu_enroll_sfzhm"),
@@ -1886,7 +1926,14 @@ class EduEnrollment(models.Model):
         ]
 
     def __str__(self) -> str:
-        return f"{self.xm} {self.batch.batch_no} {self.get_result_display()}"
+        return f"{self.xm} {self.batch.batch_no} {self.subject_name} {self.get_result_display()}"
+
+    @property
+    def subject_name(self) -> str:
+        """上一版专业名称（原写法）优先，退回映射后的科目名。"""
+        if self.subject_id:
+            return self.subject.legacy_major or self.subject.kmm
+        return self.major
 
 
 class EduTask(models.Model):

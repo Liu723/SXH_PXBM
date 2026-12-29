@@ -1621,7 +1621,7 @@ def edu_batch_detail(request, pk: str):
     _association_only(request)
     batch = get_object_or_404(EduBatch, pk=pk)
     keyword = (request.GET.get("q") or "").strip()
-    enrollments = batch.enrollments.select_related("certificate").order_by("xm")
+    enrollments = batch.enrollments.select_related("certificate", "subject").order_by("xm")
     latest_task = batch.tasks.order_by("-started_at").first()
     return render(
         request,
@@ -1638,7 +1638,9 @@ def edu_batch_detail(request, pk: str):
             "renewed_count": enrollments.filter(renewed_at__isnull=False).count(),
             "can_run": batch.state != EduBatch.STATE_DRAFT
             and enrollments.filter(
-                result=EduEnrollment.RESULT_DONE, renewed_at__isnull=True
+                result=EduEnrollment.RESULT_DONE,
+                renewed_at__isnull=True,
+                subject__converted_at__isnull=True,
             ).exists(),
             "association": True,
         },
@@ -1669,7 +1671,7 @@ def edu_enroll(request, pk: str):
     try:
         result = services.enroll_edu(
             batch,
-            request.POST.getlist("certificate_id"),
+            request.POST.getlist("subject_id"),
             actor=request.user,
             major=request.POST.get("major", ""),
             ip=_ip(request),
@@ -1678,7 +1680,8 @@ def edu_enroll(request, pk: str):
         messages.error(request, "；".join(exc.messages))
     else:
         messages.success(
-            request, f"报名完成：新增 {len(result['created'])} 人、跳过 {result['skipped']} 人"
+            request,
+            f"报名完成：新增 {len(result['created'])} 个科目、跳过 {result['skipped']} 个科目",
         )
     return redirect("enrollment:edu-batch-detail", pk=batch.id)
 
@@ -1720,7 +1723,7 @@ def edu_run(request, pk: str):
         return redirect("enrollment:edu-batch-detail", pk=batch.id)
     messages.success(
         request,
-        f"批量换证完成：成功 {task.success} 人、失败 {task.failed} 人（明细见任务页）",
+        f"批量换证完成：成功 {task.success} 个科目、失败 {task.failed} 个科目（明细见任务页）",
     )
     return redirect("enrollment:edu-task", pk=task.id)
 
@@ -1752,7 +1755,7 @@ def edu_task_retry(request, pk: str):
         messages.error(request, "；".join(exc.messages))
     else:
         messages.success(
-            request, f"重试完成：成功 {task.success} 人、失败 {task.failed} 人"
+            request, f"重试完成：成功 {task.success} 个科目、失败 {task.failed} 个科目"
         )
     return redirect("enrollment:edu-task", pk=task.id)
 
