@@ -48,6 +48,10 @@ urlpatterns = [
     path("certs/pre-issue/", views.cert_pre_issue, name="cert-pre-issue"),
     path("certs/issue/", views.cert_issue, name="cert-issue"),
     path("certs/renew/", views.cert_renew, name="cert-renew"),
+    # 变更记录台账（M7）：同样必须在 <str:hgz_no>/ 之前
+    path("certs/changes/", views.cert_changes, name="cert-changes"),
+    path("certs/changes/new/", views.cert_change_create, name="cert-change-create"),
+    path("certs/changes/import/", views.cert_change_import, name="cert-change-import"),
     path("certs/<str:hgz_no>/revoke/", views.cert_revoke, name="cert-revoke"),
     path("certs/<str:hgz_no>/", views.cert_detail, name="cert-detail"),
     # 本地演练后端的证书 PDF 直出（OSS 配置下由对象存储给预签名地址）

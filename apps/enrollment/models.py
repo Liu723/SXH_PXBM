@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 from django.conf import settings
@@ -1589,36 +1590,73 @@ class CertificateSubject(models.Model):
 
 
 class CertificateChange(models.Model):
-    """证书变更记录（增科 / 换证 / 单位与场所变更 / 人员流动）。
+    """证书变更记录。
 
     字段照宜搭「证书变更记录」表单 `FORM-73E91A6EB357447E88501189E6CB0732Q9VA`
-    的语义重建；`content` 存给扫码页直接渲染的一行摘要（`{date,type,content}`），
-    不反向写宜搭（宜搭侧仍由人工编辑导入）。
+    的语义重建；`content` 存人类可读的一行摘要，`preview` 输出宜搭同形的
+    `{date,type,content}` JSON（扫码页「预览」与台账都读它）。
+    只读宜搭、不反向回写（宜搭侧仍由人工编辑后导入）。
     """
 
+    # 变更类型：与宜搭 `selectField_loli9d0f` 的 17 个选项逐一对应，
+    # 中文即显示值（`TYPE_CHOICES` 的顺序与表单配置顺序一致）。
+    # 交接文档写「18 种」，但表单与文档 §4.2 均只列出 17 个，以表单为准。
     TYPE_ADD_SUBJECT = "add_subject"
-    TYPE_UNIT = "unit"
-    TYPE_PLACE = "place"
-    TYPE_TRANSFER = "transfer"
-    TYPE_RENEW = "renew"
+    TYPE_HIDE_CERT = "hide_cert"
+    TYPE_PENDING_CHECK = "pending_check"
     TYPE_RECALL = "recall"
-    TYPE_OTHER = "other"
+    TYPE_UNIT_CANCEL = "unit_cancel"
+    TYPE_UNIT_MERGE = "unit_merge"
+    TYPE_UNIT_SPLIT = "unit_split"
+    TYPE_EDUCATION = "education"
+    TYPE_TRANSFER = "transfer"
+    TYPE_INSTITUTION_NAME = "institution_name"
+    TYPE_PLACE = "place"
+    TYPE_OP_RESULT = "op_result"
+    TYPE_CERT_CONTENT = "cert_content"
+    TYPE_AUTH_ITEM = "auth_item"
+    TYPE_RESIGN = "resign"
+    TYPE_HIDE_RECORD = "hide_record"
+    TYPE_BUSINESS_PLACE = "business_place"
     TYPE_CHOICES = [
         (TYPE_ADD_SUBJECT, "增加专业类别"),
-        (TYPE_UNIT, "从业单位变更"),
-        (TYPE_PLACE, "从业场所变更"),
-        (TYPE_TRANSFER, "人员流动"),
-        (TYPE_RENEW, "继续教育换证"),
-        # 撤证沿用宜搭「证书变更记录」既有选项「收回」，不新增自定义值
+        (TYPE_HIDE_CERT, "隐证"),
+        (TYPE_PENDING_CHECK, "待核查"),
         (TYPE_RECALL, "收回"),
-        (TYPE_OTHER, "其他"),
+        (TYPE_UNIT_CANCEL, "单位注销"),
+        (TYPE_UNIT_MERGE, "单位合并"),
+        (TYPE_UNIT_SPLIT, "单位分立"),
+        (TYPE_EDUCATION, "继续教育"),
+        (TYPE_TRANSFER, "人员流动"),
+        (TYPE_INSTITUTION_NAME, "机构名称变更"),
+        (TYPE_PLACE, "从业场所变更"),
+        (TYPE_OP_RESULT, "实操抽查考核结果"),
+        (TYPE_CERT_CONTENT, "证书管理内容变更"),
+        (TYPE_AUTH_ITEM, "从业授权项目"),
+        (TYPE_RESIGN, "离职"),
+        (TYPE_HIDE_RECORD, "变更记录隐藏"),
+        (TYPE_BUSINESS_PLACE, "营业场所变更"),
     ]
+
+    # 扫码页只把 4 种类型渲染成结构化区块，其余类型只进「预览」全量列表。
+    # 值是 (目标列表, 页面显示的 type)。
+    SECTION_INSTITUTION = "institution_records"
+    SECTION_PLACE = "place_records"
+    SECTION_EDUCATION = "next_education_records"
+    SECTION_MAP = {
+        TYPE_INSTITUTION_NAME: (SECTION_INSTITUTION, "整体变更"),
+        TYPE_TRANSFER: (SECTION_INSTITUTION, "人员流动"),
+        TYPE_PLACE: (SECTION_PLACE, "从业场所变更"),
+        TYPE_EDUCATION: (SECTION_EDUCATION, "继续教育"),
+    }
 
     SOURCE_SYSTEM = "system"
     SOURCE_YIDA = "yida"
+    SOURCE_MANUAL = "manual"
     SOURCE_CHOICES = [
         (SOURCE_SYSTEM, "系统生成"),
         (SOURCE_YIDA, "宜搭导入"),
+        (SOURCE_MANUAL, "手工新增"),
     ]
 
     id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
@@ -1633,7 +1671,7 @@ class CertificateChange(models.Model):
     sfzhm = models.CharField("身份证号码", max_length=18, blank=True, default="")
     change_date = models.DateField("变更日期", null=True, blank=True)
     change_type = models.CharField(
-        "变更类型", max_length=16, choices=TYPE_CHOICES, default=TYPE_OTHER
+        "变更类型", max_length=20, choices=TYPE_CHOICES, default=TYPE_CERT_CONTENT
     )
     cert_no = models.CharField("证书编号", max_length=32, blank=True, default="")
     old_unit = models.CharField("原单位", max_length=300, blank=True, default="")
@@ -1642,6 +1680,7 @@ class CertificateChange(models.Model):
     new_place = models.CharField("新场所", max_length=300, blank=True, default="")
     subjects = models.CharField("变更科目", max_length=300, blank=True, default="")
     edu_major = models.CharField("继续教育专业", max_length=60, blank=True, default="")
+    credit = models.CharField("继续教育学分", max_length=20, blank=True, default="")
     content = models.CharField("变更内容（扫码页展示）", max_length=300, blank=True, default="")
     source = models.CharField(
         "来源", max_length=8, choices=SOURCE_CHOICES, default=SOURCE_SYSTEM
@@ -1663,7 +1702,25 @@ class CertificateChange(models.Model):
         verbose_name_plural = "证书变更记录"
         indexes = [
             models.Index(fields=["certificate", "change_date"], name="idx_ecc_cert_date"),
+            models.Index(fields=["sfzhm", "change_date"], name="idx_ecc_sfzhm_date"),
         ]
 
     def __str__(self) -> str:
         return f"{self.xm} {self.get_change_type_display()}"
+
+    @property
+    def date_text(self) -> str:
+        """扫码页与预览统一的中文日期口径（无日期时留空）。"""
+        return self.change_date.strftime("%Y年%m月%d日") if self.change_date else ""
+
+    @property
+    def preview(self) -> str:
+        """宜搭 `textareaField_ltnqcekx` 同形的预览 JSON：`{date,type,content}`。"""
+        return json.dumps(
+            {
+                "date": self.date_text,
+                "type": self.get_change_type_display(),
+                "content": self.content,
+            },
+            ensure_ascii=False,
+        )

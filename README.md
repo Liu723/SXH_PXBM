@@ -512,6 +512,96 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - 未做表格导入（机构逐个录入）；实际考核多为 Excel 批量，后续可加导入通道
 - 撤证执行按**类别**粒度（复用 M5 服务），清单项只做「哪条触发的」追溯；同类别多科目会一起收回
 
+## 证书变更记录与扫码页四分区（M7）
+
+变更记录是证书扫码页的数据源。宜搭「证书变更记录」表单
+`FORM-73E91A6EB357447E88501189E6CB0732Q9VA`（实测 `totalCount = 163,890`）只读探查后，
+在本库 `enroll_certificate_change` 重构；**只落本库，不回写宜搭**（宜搭侧仍由人工编辑后导入）。
+
+### 变更类型枚举：表单只有 17 个
+
+交接文档写「18 种」，但表单 `selectField_loli9d0f` 的 `dataSource` 与文档 §4.2 实际**都只列出 17 个**，
+数量对不上，按表单为准落地（第 18 种如确实存在需业务补充）：
+
+`增加专业类别` / `隐证` / `待核查` / `收回` / `单位注销` / `单位合并` / `单位分立` / `继续教育` /
+`人员流动` / `机构名称变更` / `从业场所变更` / `实操抽查考核结果` / `证书管理内容变更` / `从业授权项目` /
+`离职` / `变更记录隐藏` / `营业场所变更`
+
+内部 code 与中文一一对应（`CertificateChange.TYPE_CHOICES`，顺序即表单配置顺序）；`0008` 迁移把 M5 的旧值
+`renew → education`、`unit → institution_name`、`other → cert_content` 就地改掉，不丢历史记录。
+
+### 字段与预览口径
+
+| 本库字段 | 宜搭 fieldId | 说明 |
+|---|---|---|
+| `sfzhm` | `selectField_lu0t3ilr` | **主查询键**（按身份证查，不是按合格证编号） |
+| `change_type` | `selectField_loli9d0f` | 17 种枚举 |
+| `change_date` | `dateField_loli9d0i` | 扫码页按此**升序** |
+| `cert_no` | `textField_lolgjaqs` | 证书编号 |
+| `subjects` | `multiSelectField_loli9d0h` | 改变更科目用 |
+| `edu_major` / `credit` | `selectField_ltnumuyo` / `textField_mir5dj99` | 继续教育专业 / 学分 |
+| `old_place` / `new_place` | `textField_ltnumuy8` / `textField_ltnumuyd` | 场所变更 |
+| `old_unit` / `new_unit` | `textField_ltnumuyj` / `textField_ltnumuyl` | 机构变更 / 人员流动 |
+| `content` | `textareaField_ltnqcekx` | 人类可读摘要（`由 X 变更为 Y` 口径） |
+| `preview`（属性） | 同上 | 输出 `{"date":…,"type":…,"content":…}` JSON，日期 `%Y年%m月%d日` |
+
+### 扫码页四分区（现状即契约）
+
+`GET /enroll/verify/<合格证编号>/`（公开）只把 **4 种**类型拆成结构化区块，其余 13 种只进「预览」全量列表：
+
+| 变更类型 | 目标列表 | 页面 `type` | 取值 |
+|---|---|---|---|
+| `机构名称变更` | `institution_records` | **整体变更** | `old_unit` / `new_unit` |
+| `人员流动` | `institution_records` | 人员流动 | 同上 |
+| `从业场所变更` | `place_records` | 从业场所变更 | `old_place` / `new_place` |
+| `继续教育` | `next_education_records` | 继续教育 | `edu_major` + `credit` |
+| 其余 13 种 | 不进任何列表 | — | 只出现在 `modify_records`（全量预览） |
+
+三处刻意保留的「缺陷即契约」：
+
+1. `type_records` 在视图里定义后**从未赋值，恒为空数组**（现网 `views.py:1038` 同款），模板不消费它。
+2. `modify_records` 是**全量**变更记录预览（17 种全包含），日期格式 `%Y年%m月%d日`。
+3. 查不到合格证编号**不是 404**，而是渲染「**继续教育未完成，合格证已被冻结**」（`cert_frozen.html`，HTTP 200）。
+
+身份证按 `前 6 位 + ******** + 后 4 位` 脱敏（复用 `cert_pdf.mask_id_no`）；无单位的人员显示「待入职」。
+
+### 服务与页面
+
+| 服务（[services.py](apps/enrollment/services.py)） | 说明 |
+|---|---|
+| `record_cert_change()` | 省协会手工新增：校验 18 位身份证 / 类型 / 按类型的必填字段组合（机构变更要「变更机构」、场所变更要「变更场所」、继续教育要专业、增科要科目），留审计 |
+| `cert_change_rows()` | 按身份证取记录，`change_date` **升序**；未填身份证看最近 200 条 |
+| `import_cert_changes()` | Excel 逐行导入：表头即契约（13 列，必需「身份证号」「变更类型」），**中文类型标签自动映射内部 code**，失败行带行号回显，整体留一条审计 |
+
+| 入口 | 说明 |
+|---|---|
+| `GET /enroll/certs/changes/` | 变更记录台账：按身份证查询 + 升序明细 |
+| `POST /enroll/certs/changes/new/` | 手工新增（**仅省协会**，普通协会账号 403） |
+| `POST /enroll/certs/changes/import/` | Excel 导入（**仅省协会**） |
+| `GET /enroll/verify/<hgz_no>/` | 扫码页四分区 + 预览 JSON |
+
+### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）
+
+```text
+[省协会] 手工新增 institution_name   200 成功=是
+[省协会] 手工新增 transfer           200 成功=是
+[省协会] 手工新增 place              200 成功=是
+[省协会] 手工新增 education          200 成功=是
+[省协会] 手工新增 resign             200 成功=是
+[省协会] Excel 导入 200 成功行=是 失败行=是（第 4 行身份证不合法）
+[省协会] 台账按身份证查询 200 条数含「共 10 条」：是
+[公开] 扫码页 200 分区命中={'整体变更': True, '人员流动': True, '从业场所变更': True,
+        '继续教育记录': True, '变更记录预览': True, '身份证脱敏': True, '明文身份证': False}
+[公开] 冻结编号扫码页 200 文案=是
+```
+
+### 本节缺口
+
+- 文档「18 种」与表单 17 个不一致，已按表单落地；第 18 种需业务确认后再补枚举
+- 「离职 → 待入职」按**无单位即待入职**近似（老 `PXBM` 没有在职状态列，`cert_pdf` 同口径）
+- Excel 导入只收 `.xlsx`（单工作表、首行表头），不提供模板下载
+- 变更记录隐藏（`变更记录隐藏`）目前只是枚举值，没有「对扫码页隐藏某条」的过滤逻辑
+
 ## 迁移红线（重要）
 
 - **禁止**对生产库 `sxh_pxbm` 执行 `migrate`。生产迁移只在发布流程中执行（方案 §3.7 M1-4）。

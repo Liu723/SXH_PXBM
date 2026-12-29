@@ -35,6 +35,7 @@ from .models import (
     Application,
     AuditLog,
     Certificate,
+    CertificateChange,
     CertificateSubject,
     ExamPlan,
     KsglKscjPxz,
@@ -47,6 +48,7 @@ from .models import (
     PxbmBatch,
     PxbmClass,
     PxbmPhoto,
+    PxbmRegistration,
 )
 
 
@@ -1065,11 +1067,148 @@ def cert_renew(request):
     return redirect("enrollment:cert-detail", hgz_no=cert.hgz_no)
 
 
+@login_required
+def cert_changes(request):
+    """变更记录台账（协会）：按身份证查询、按变更日期升序。"""
+    _association_only(request)
+    sfzhm = (request.GET.get("sfzhm") or "").strip().upper()
+    rows = services.cert_change_rows(sfzhm)
+    return render(
+        request,
+        "enrollment/cert_changes.html",
+        {
+            "rows": rows,
+            "sfzhm": sfzhm,
+            "total": rows.count(),
+            "type_choices": CertificateChange.TYPE_CHOICES,
+            "can_add": services.is_province_association(request.user),
+        },
+    )
+
+
+def _change_back(sfzhm: str, anchor: str = ""):
+    url = f"{reverse('enrollment:cert-changes')}?sfzhm={sfzhm or ''}"
+    return redirect(f"{url}#{anchor}" if anchor else url)
+
+
+def _change_payload(post) -> dict:
+    """表单 → `record_cert_change` 关键字（只取存在的字段）。"""
+    return {
+        "change_type": (post.get("change_type") or "").strip(),
+        "change_date": (post.get("change_date") or "").strip() or None,
+        "xm": (post.get("xm") or "").strip(),
+        "cert_no": (post.get("cert_no") or "").strip(),
+        "subjects": (post.get("subjects") or "").strip(),
+        "edu_major": (post.get("edu_major") or "").strip(),
+        "credit": (post.get("credit") or "").strip(),
+        "old_unit": (post.get("old_unit") or "").strip(),
+        "new_unit": (post.get("new_unit") or "").strip(),
+        "old_place": (post.get("old_place") or "").strip(),
+        "new_place": (post.get("new_place") or "").strip(),
+        "content": (post.get("content") or "").strip(),
+    }
+
+
+@login_required
+@require_POST
+def cert_change_create(request):
+    """省协会手工新增变更记录。"""
+    if not services.is_province_association(request.user):
+        raise PermissionDenied("只有省协会可以手工新增变更记录")
+    sfzhm = (request.POST.get("sfzhm") or "").strip().upper()
+    payload = _change_payload(request.POST)
+    try:
+        change = services.record_cert_change(
+            sfzhm, actor=request.user, ip=_ip(request), **payload
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+        return _change_back(sfzhm, "add")
+    messages.success(
+        request,
+        f"已新增变更记录：{change.get_change_type_display()}（{change.date_text}）",
+    )
+    return _change_back(sfzhm, "rows")
+
+
+@login_required
+@require_POST
+def cert_change_import(request):
+    """省协会 Excel 导入变更记录（逐行校验，失败行回显）。"""
+    if not services.is_province_association(request.user):
+        raise PermissionDenied("只有省协会可以导入变更记录")
+    upload = request.FILES.get("file")
+    try:
+        result = services.import_cert_changes(
+            upload.read() if upload else b"", actor=request.user, ip=_ip(request)
+        )
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+        return _change_back((request.POST.get("sfzhm") or "").strip().upper(), "import")
+    if result["failed"]:
+        messages.error(
+            request,
+            f"导入完成：成功 {result['ok']} 条、失败 {result['failed']} 条；"
+            + "；".join(result["errors"][:5]),
+        )
+    else:
+        messages.success(request, f"导入完成：成功 {result['ok']} 条")
+    return _change_back((request.POST.get("sfzhm") or "").strip().upper(), "rows")
+
+
+def _cert_company(cert: Certificate) -> str:
+    """从业单位：人员表最新一条优先；没有单位按现网口径显示「待入职」。"""
+    latest = PxbmRegistration.objects.filter(sfzhm=cert.sfzhm).order_by("-addt").first()
+    return (latest.dwm if latest else cert.dwm) or "待入职"
+
+
 def cert_verify(request, hgz_no: str):
-    """证书扫码页（公开，不需登录）：专业类别记录 + 变更记录。"""
+    """证书扫码页（公开，不需登录）。
+
+    与现网一致：查不到合格证编号**不是 404**，而是渲染「继续教育未完成，
+    合格证已被冻结」；变更记录只把 4 种类型拆成结构化区块，其余类型只进「预览」。
+    """
     cert = Certificate.objects.filter(hgz_no=hgz_no).first()
     if cert is None:
-        raise Http404("证书不存在")
+        return render(request, "enrollment/cert_frozen.html", {"hgz_no": hgz_no})
+
+    changes = list(cert.changes.order_by("change_date", "created_at"))
+    institution_records: list[dict] = []
+    place_records: list[dict] = []
+    next_education_records: list[dict] = []
+    for change in changes:
+        section = CertificateChange.SECTION_MAP.get(change.change_type)
+        if section is None:
+            continue
+        target, type_text = section
+        if target == CertificateChange.SECTION_INSTITUTION:
+            institution_records.append(
+                {
+                    "date": change.date_text,
+                    "type": type_text,
+                    "original": change.old_unit,
+                    "current": change.new_unit,
+                }
+            )
+        elif target == CertificateChange.SECTION_PLACE:
+            place_records.append(
+                {
+                    "date": change.date_text,
+                    "type": type_text,
+                    "original": change.old_place,
+                    "current": change.new_place,
+                }
+            )
+        else:
+            next_education_records.append(
+                {
+                    "date": change.date_text,
+                    "type": type_text,
+                    "content": change.edu_major,
+                    "credit": change.credit,
+                }
+            )
+
     return render(
         request,
         "enrollment/cert_verify.html",
@@ -1078,7 +1217,22 @@ def cert_verify(request, hgz_no: str):
             "subjects": cert.subjects.exclude(
                 state=CertificateSubject.STATE_REVOKED
             ).order_by("km_code", "category"),
-            "changes": cert.changes.order_by("change_date", "created_at"),
+            "changes": changes,
+            "masked_id": cert_pdf.mask_id_no(cert.sfzhm),
+            "company": _cert_company(cert),
+            "institution_records": institution_records,
+            "place_records": place_records,
+            "next_education_records": next_education_records,
+            # 现网 `type_records` 在视图里定义后从未赋值，恒为空数组（现状即契约）
+            "type_records": [],
+            "modify_records": [
+                {
+                    "date": change.date_text,
+                    "type": change.get_change_type_display(),
+                    "content": change.content,
+                }
+                for change in changes
+            ],
         },
     )
 

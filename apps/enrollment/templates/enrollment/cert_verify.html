@@ -9,7 +9,7 @@
     * { box-sizing: border-box; }
     body { margin:0; background:#f6f7f9; color:var(--ink);
       font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
-    .wrap { max-width: 720px; margin: 24px auto 48px; padding: 0 16px; }
+    .wrap { max-width: 760px; margin: 24px auto 48px; padding: 0 16px; }
     .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:18px; margin-bottom:14px; }
     h1 { font-size:18px; margin:0 0 4px; }
     h2 { font-size:14px; margin:0 0 10px; color:var(--brand); }
@@ -19,13 +19,15 @@
     .kv dd { margin:0; }
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th { text-align:left; color:var(--muted); font-weight:600; background:#f9fafb;
-      padding:8px 10px; border-bottom:1px solid var(--line); }
-    td { padding:8px 10px; border-bottom:1px solid #f1f3f5; }
+      padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    td { padding:8px 10px; border-bottom:1px solid #f1f3f5; vertical-align:top; }
     .badge { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px;
       border:1px solid var(--line); }
     .badge-valid, .badge-issued { color:var(--ok); border-color:#a7f3d0; background:#ecfdf5; }
     .badge-pre_issued { color:#b45309; border-color:#fcd34d; background:#fffbeb; }
     .badge-revoked { color:var(--danger); border-color:#fecaca; background:#fef2f2; }
+    .preview { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size:12px;
+      color:#374151; word-break:break-all; }
   </style>
 </head>
 <body>
@@ -35,9 +37,10 @@
     <div class="muted">证书查验页：与纸质证书二维码指向同一份数据</div>
     <dl class="kv" style="margin-top:12px">
       <dt>姓名</dt><dd>{{ cert.xm }}</dd>
+      <dt>身份证号</dt><dd>{{ masked_id }}</dd>
       <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
       <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—" }}</dd>
-      <dt>从业单位</dt><dd>{{ cert.dwm|default:"—" }}</dd>
+      <dt>从业单位</dt><dd>{{ company }}</dd>
       <dt>证书状态</dt><dd><span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span></dd>
       <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d"|default:"—" }}</dd>
       <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
@@ -64,21 +67,90 @@
     </table>
   </div>
 
+  {# 机构名称变更 / 人员流动 #}
   <div class="card">
-    <h2>变更记录汇总</h2>
+    <h2>机构变更记录</h2>
     <table>
-      <thead><tr><th>变更日期</th><th>变更内容</th></tr></thead>
+      <thead><tr><th>变更日期</th><th>变更类型</th><th>原机构</th><th>变更机构</th></tr></thead>
       <tbody>
-        {% for change in changes %}
+        {% for row in institution_records %}
         <tr>
-          <td>{{ change.change_date|date:"Y-m-d" }}</td>
-          <td>{{ change.content|default:change.get_change_type_display }}</td>
+          <td>{{ row.date }}</td>
+          <td>{{ row.type }}</td>
+          <td>{{ row.original|default:"—" }}</td>
+          <td>{{ row.current|default:"—" }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="2" class="muted">暂无变更记录。</td></tr>
+        <tr><td colspan="4" class="muted">暂无机构变更记录。</td></tr>
         {% endfor %}
       </tbody>
     </table>
+  </div>
+
+  {# 从业场所变更 #}
+  <div class="card">
+    <h2>从业场所变更记录</h2>
+    <table>
+      <thead><tr><th>变更日期</th><th>变更类型</th><th>原场所</th><th>变更场所</th></tr></thead>
+      <tbody>
+        {% for row in place_records %}
+        <tr>
+          <td>{{ row.date }}</td>
+          <td>{{ row.type }}</td>
+          <td>{{ row.original|default:"—" }}</td>
+          <td>{{ row.current|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" class="muted">暂无从业场所变更记录。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {# 继续教育 #}
+  <div class="card">
+    <h2>继续教育记录</h2>
+    <table>
+      <thead><tr><th>变更日期</th><th>继续教育专业</th><th>学分</th></tr></thead>
+      <tbody>
+        {% for row in next_education_records %}
+        <tr>
+          <td>{{ row.date }}</td>
+          <td>{{ row.content|default:"—" }}</td>
+          <td>{{ row.credit|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3" class="muted">暂无继续教育记录。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {# 全量变更记录「预览」（17 种类型都在这，其余类型只出现在这里） #}
+  <div class="card">
+    <h2>变更记录预览</h2>
+    <table>
+      <thead><tr><th>变更日期</th><th>变更类型</th><th>变更内容</th></tr></thead>
+      <tbody>
+        {% for row in modify_records %}
+        <tr>
+          <td>{{ row.date|default:"—" }}</td>
+          <td>{{ row.type }}</td>
+          <td>{{ row.content|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3" class="muted">暂无变更记录。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if changes %}
+    <details style="margin-top:10px">
+      <summary class="muted">预览 JSON（{date,type,content}，共 {{ changes|length }} 条）</summary>
+      {% for change in changes %}
+      <div class="preview">{{ change.preview }}</div>
+      {% endfor %}
+    </details>
+    {% endif %}
   </div>
 
   <div class="muted">本页数据来自培训报名系统证书台账；如需更正请联系浙江省质量检验协会。</div>

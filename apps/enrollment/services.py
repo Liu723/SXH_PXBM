@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -1293,11 +1293,13 @@ def _record_cert_change(
     subjects: str = "",
     content: str = "",
     edu_major: str = "",
+    credit: str = "",
     old_unit: str = "",
     new_unit: str = "",
     old_place: str = "",
     new_place: str = "",
     change_date: date | None = None,
+    source: str = CertificateChange.SOURCE_SYSTEM,
     ip: str = "",
 ) -> CertificateChange:
     """写一条变更记录（扫码页按 `content` 直接展示）。"""
@@ -1314,7 +1316,9 @@ def _record_cert_change(
         new_place=new_place[:300],
         subjects=subjects[:300],
         edu_major=edu_major[:60],
+        credit=credit[:20],
         content=content[:300],
+        source=source,
         created_by=actor if getattr(actor, "pk", None) else None,
     )
     _audit(
@@ -1562,7 +1566,7 @@ def renew_by_education(
     _record_cert_change(
         cert,
         actor=actor,
-        change_type=CertificateChange.TYPE_RENEW,
+        change_type=CertificateChange.TYPE_EDUCATION,
         subjects=kmm_text,
         edu_major=edu_major,
         content=f"继续教育换证（沿用编号 {cert.hgz_no}）",
@@ -2139,3 +2143,291 @@ def execute_op_recall(
         ip=ip,
     )
     return item
+
+
+# ---------------------------------------------------------------------------
+# 证书变更记录与扫码页（M7）
+#
+# 口径来自宜搭「证书变更记录」表单 `FORM-73E91A6EB357447E88501189E6CB0732Q9VA`：
+# - 类型枚举 17 个（与 `CertificateChange.TYPE_CHOICES` 一一对应）；
+# - 主查询键是身份证号，扫码页按变更日期**升序**；
+# - `content` 存可读摘要，`CertificateChange.preview` 输出 `{date,type,content}`；
+# - 省协会手工新增与 Excel 导入都只落本库，不回写宜搭。
+# ---------------------------------------------------------------------------
+ID_CARD_PATTERN = re.compile(r"^\d{17}[\dXx]$")
+
+# Excel 导入列名（表头即契约；多余列忽略，缺必需列直接报错）
+CHANGE_IMPORT_HEADERS = {
+    "姓名": "xm",
+    "身份证号": "sfzhm",
+    "证书编号": "cert_no",
+    "变更类型": "change_type",
+    "变更日期": "change_date",
+    "变更科目": "subjects",
+    "继续教育专业": "edu_major",
+    "学分": "credit",
+    "原机构": "old_unit",
+    "变更机构": "new_unit",
+    "原场所": "old_place",
+    "变更场所": "new_place",
+    "变更内容": "content",
+}
+CHANGE_IMPORT_REQUIRED = {"身份证号", "变更类型"}
+
+# 宜搭导出的是中文类型，本库存内部 code；导入时按标签反查
+CHANGE_TYPE_BY_LABEL = {label: value for value, label in CertificateChange.TYPE_CHOICES}
+
+
+def _change_type_from_text(text: str) -> str:
+    """Excel 里既可能是中文标签（宜搭导出），也可能是内部 code，两种都收。"""
+    value = (text or "").strip()
+    return CHANGE_TYPE_BY_LABEL.get(value, value)
+
+
+def _parse_change_date(raw) -> date | None:
+    """变更日期：接受 date/datetime、`2026-12-29` 一类文本、毫秒/秒时间戳。"""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    text = str(raw).strip()
+    if text.isdigit():
+        stamp = int(text)
+        if len(text) >= 12:  # 宜搭存毫秒
+            stamp //= 1000
+        return datetime.fromtimestamp(stamp, tz=timezone.utc).date()
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日", "%Y.%m.%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise ValidationError(f"变更日期格式无法识别：{text}")
+
+
+def _build_change_content(
+    change_type: str,
+    *,
+    content: str = "",
+    old_unit: str = "",
+    new_unit: str = "",
+    old_place: str = "",
+    new_place: str = "",
+    edu_major: str = "",
+    credit: str = "",
+    subjects: str = "",
+) -> str:
+    """没填内容时按现网「由 X 变更为 Y」口径自动生成摘要。"""
+    if content:
+        return content
+    if change_type in (
+        CertificateChange.TYPE_INSTITUTION_NAME,
+        CertificateChange.TYPE_TRANSFER,
+        CertificateChange.TYPE_UNIT_MERGE,
+        CertificateChange.TYPE_UNIT_SPLIT,
+        CertificateChange.TYPE_UNIT_CANCEL,
+    ):
+        return f"由 {old_unit or '—'} 变更为 {new_unit or '—'}"
+    if change_type in (CertificateChange.TYPE_PLACE, CertificateChange.TYPE_BUSINESS_PLACE):
+        return f"由 {old_place or '—'} 变更为 {new_place or '—'}"
+    if change_type == CertificateChange.TYPE_EDUCATION:
+        return f"继续教育：{edu_major}" + (f"（{credit} 学分）" if credit else "")
+    if change_type == CertificateChange.TYPE_ADD_SUBJECT:
+        return f"增加专业类别：{subjects}"
+    if change_type == CertificateChange.TYPE_RESIGN:
+        return "离职"
+    return dict(CertificateChange.TYPE_CHOICES).get(change_type, "")
+
+
+def _validate_change_fields(
+    change_type: str,
+    *,
+    new_unit: str = "",
+    new_place: str = "",
+    edu_major: str = "",
+    subjects: str = "",
+) -> None:
+    """按类型校验必填字段（与宜搭表单的显隐规则一致）。"""
+    if (
+        change_type
+        in (CertificateChange.TYPE_INSTITUTION_NAME, CertificateChange.TYPE_TRANSFER)
+        and not new_unit
+    ):
+        raise ValidationError("机构变更类记录必须填「变更机构」")
+    if (
+        change_type in (CertificateChange.TYPE_PLACE, CertificateChange.TYPE_BUSINESS_PLACE)
+        and not new_place
+    ):
+        raise ValidationError("场所变更类记录必须填「变更场所」")
+    if change_type == CertificateChange.TYPE_EDUCATION and not edu_major:
+        raise ValidationError("继续教育记录必须填「继续教育专业」")
+    if change_type == CertificateChange.TYPE_ADD_SUBJECT and not subjects:
+        raise ValidationError("增加专业类别必须填「变更科目」")
+
+
+@transaction.atomic
+def record_cert_change(
+    sfzhm: str,
+    *,
+    actor,
+    change_type: str,
+    change_date=None,
+    xm: str = "",
+    cert_no: str = "",
+    subjects: str = "",
+    edu_major: str = "",
+    credit: str = "",
+    old_unit: str = "",
+    new_unit: str = "",
+    old_place: str = "",
+    new_place: str = "",
+    content: str = "",
+    source: str = CertificateChange.SOURCE_MANUAL,
+    ip: str = "",
+) -> CertificateChange:
+    """省协会手工新增一条变更记录（证书必须已存在）。"""
+    value = (sfzhm or "").strip().upper()
+    if not ID_CARD_PATTERN.match(value):
+        raise ValidationError("身份证号必须是 18 位（末位可为 X）")
+    if change_type not in dict(CertificateChange.TYPE_CHOICES):
+        raise ValidationError("变更类型必须是宜搭表单里的 17 种之一")
+    _validate_change_fields(
+        change_type,
+        new_unit=new_unit,
+        new_place=new_place,
+        edu_major=edu_major,
+        subjects=subjects,
+    )
+
+    cert = Certificate.objects.select_for_update().filter(sfzhm=value).first()
+    if cert is None:
+        raise ValidationError("该身份证还没有证书，变更记录只能登记在已有证书上")
+
+    text = _build_change_content(
+        change_type,
+        content=content,
+        old_unit=old_unit,
+        new_unit=new_unit,
+        old_place=old_place,
+        new_place=new_place,
+        edu_major=edu_major,
+        credit=credit,
+        subjects=subjects,
+    )
+    return _record_cert_change(
+        cert,
+        actor=actor,
+        change_type=change_type,
+        subjects=subjects,
+        content=text,
+        edu_major=edu_major,
+        credit=credit,
+        old_unit=old_unit,
+        new_unit=new_unit,
+        old_place=old_place,
+        new_place=new_place,
+        change_date=_parse_change_date(change_date),
+        source=source,
+        ip=ip,
+    )
+
+
+def cert_change_rows(sfzhm: str = "", *, limit: int = 500):
+    """按身份证取变更记录：命中时按变更日期升序；未填身份证看最近 200 条。"""
+    queryset = CertificateChange.objects.select_related("certificate")
+    value = (sfzhm or "").strip().upper()
+    if value:
+        return queryset.filter(sfzhm=value).order_by("change_date", "created_at")
+    return queryset.order_by("-change_date", "-created_at")[:limit]
+
+
+def import_cert_changes(payload: bytes, *, actor, ip: str = "") -> dict:
+    """Excel 导入变更记录：逐行校验，成功行落库，失败行带行号返回。
+
+    表头即契约（见 `CHANGE_IMPORT_HEADERS`），必需列「身份证号」「变更类型」。
+    """
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    if not payload:
+        raise ValidationError("请选择要导入的 Excel 文件（.xlsx）")
+    try:
+        book = load_workbook(BytesIO(payload), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001 - 统一成用户可读文案
+        raise ValidationError("Excel 解析失败，请确认是 .xlsx 文件") from exc
+    sheet = book.active
+    rows = sheet.iter_rows(values_only=True)
+
+    header = None
+    for raw in rows:
+        cells = [str(cell).strip() if cell is not None else "" for cell in raw]
+        if any(cells):
+            header = cells
+            break
+    if header is None:
+        raise ValidationError("Excel 是空的，第一行需要是表头")
+    missing = CHANGE_IMPORT_REQUIRED - set(header)
+    if missing:
+        raise ValidationError("Excel 缺少必需列：" + "、".join(sorted(missing)))
+
+    index_of = {
+        CHANGE_IMPORT_HEADERS[name]: position
+        for position, name in enumerate(header)
+        if name in CHANGE_IMPORT_HEADERS
+    }
+
+    def _cell(cells, key: str) -> str:
+        position = index_of.get(key)
+        if position is None or position >= len(cells):
+            return ""
+        value = cells[position]
+        if value is None:
+            return ""
+        if isinstance(value, datetime):
+            return value.strftime("%Y-%m-%d")
+        return str(value).strip()
+
+    created: list[CertificateChange] = []
+    errors: list[str] = []
+    for number, raw in enumerate(rows, start=2):
+        cells = list(raw or ())
+        if not any(str(cell).strip() for cell in cells if cell is not None):
+            continue
+        try:
+            with transaction.atomic():
+                change = record_cert_change(
+                    _cell(cells, "sfzhm"),
+                    actor=actor,
+                    change_type=_change_type_from_text(_cell(cells, "change_type")),
+                    change_date=_cell(cells, "change_date"),
+                    xm=_cell(cells, "xm"),
+                    cert_no=_cell(cells, "cert_no"),
+                    subjects=_cell(cells, "subjects"),
+                    edu_major=_cell(cells, "edu_major"),
+                    credit=_cell(cells, "credit"),
+                    old_unit=_cell(cells, "old_unit"),
+                    new_unit=_cell(cells, "new_unit"),
+                    old_place=_cell(cells, "old_place"),
+                    new_place=_cell(cells, "new_place"),
+                    content=_cell(cells, "content"),
+                    source=CertificateChange.SOURCE_YIDA,
+                    ip=ip,
+                )
+        except ValidationError as exc:
+            errors.append(f"第 {number} 行：{'；'.join(exc.messages)}")
+        else:
+            created.append(change)
+
+    _audit(
+        application=None,
+        actor=actor,
+        action=AuditLog.ACTION_CERT_CHANGE,
+        object_type=AuditLog.OBJECT_CERT_CHANGE,
+        object_id="",
+        basis="Excel 导入变更记录",
+        detail={"成功": len(created), "失败": len(errors), "首条错误": errors[0] if errors else ""},
+        ip=ip,
+    )
+    return {"ok": len(created), "failed": len(errors), "errors": errors, "created": created}

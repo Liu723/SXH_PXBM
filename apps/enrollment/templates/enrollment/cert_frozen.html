@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>证书查验 · 合格证已被冻结</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin:0; background:#f6f7f9; color:#1f2937;
+      font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
+    .wrap { max-width: 520px; margin: 64px auto; padding: 0 16px; }
+    .card { background:#fff; border:1px solid #e5e7eb; border-radius:8px; padding:28px; text-align:center; }
+    h1 { font-size:17px; margin:0 0 12px; }
+    .message { font-size:16px; color:#b91c1c; margin:0 0 12px; }
+    .muted { color:#6b7280; font-size:12px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>浙江省质量检验检测人员证书查验</h1>
+    {# 对外文案契约：查不到合格证编号不是 404，而是这句 #}
+    <p class="message">继续教育未完成，合格证已被冻结</p>
+    {% if hgz_no %}<p class="muted">合格证编号：{{ hgz_no }}</p>{% endif %}
+    <p class="muted">如有疑问请联系浙江省质量检验协会。</p>
+  </div>
+</div>
+</body>
+</html>

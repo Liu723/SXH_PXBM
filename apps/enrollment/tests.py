@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import shutil
 import tempfile
 from datetime import date
@@ -1095,7 +1096,7 @@ class CertificateTests(TestCase):
         self.assertEqual(cert.version, old_version)
         self.assertEqual(cert.renew_count, 1)
         self.assertEqual(CertificateNumberLedger.objects.get().current, ledger_after_issue)
-        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_RENEW)
+        change = CertificateChange.objects.get(change_type=CertificateChange.TYPE_EDUCATION)
         self.assertEqual(change.edu_major, "主体结构工程现场检测")
         self.assertIn(old_no, change.content)
         self.assertIn(AuditLog.ACTION_CERT_RENEW, set(AuditLog.objects.values_list("action", flat=True)))
@@ -1193,7 +1194,7 @@ class CertificateTests(TestCase):
         resp = self.client.get(reverse("enrollment:cert-verify", args=[cert.hgz_no]))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, cert.hgz_no)
-        self.assertContains(resp, "变更记录汇总")
+        self.assertContains(resp, "变更记录预览")
 
     # -- PDF 渲染链路与五句硬契约 ----------------------------------------
     def _add_photo(self, sfzhm=ID_MALE_1980, xm="王一"):
@@ -1724,3 +1725,262 @@ class OpAssessmentTests(TestCase):
         self.assertEqual(score.result, OpScore.RESULT_PASS)
         self.assertEqual(str(score.score), "88.00")
         self.assertEqual(str(score.exam_date), "2026-04-10")
+
+
+class CertificateChangeTests(TestCase):
+    """M7：变更记录 17 种枚举、手工新增/Excel 导入、扫码页四分区与冻结文案。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.assoc = User.objects.create_user("assoc-m7", password="pw-assoc", is_staff=True)
+        cls.province = User.objects.create_user("prov-m7", password="pw-prov")
+        group, _ = Group.objects.get_or_create(name="省协会")
+        cls.province.groups.add(group)
+        cls.org_user = User.objects.create_user("org-m7", password="pw-org")
+        UnitAccount.objects.create(user=cls.org_user, dwid="dw-m7", dwm="变更检测有限公司")
+
+    def setUp(self):
+        self.client.force_login(self.province)
+
+    # -- helpers ---------------------------------------------------------
+    def _cert(self, *, sfzhm=ID_MALE_1980, xm="王一", hgz_no="浙质检099101", dwm="变更检测有限公司"):
+        cert = Certificate.objects.create(sfzhm=sfzhm, xm=xm, hgz_no=hgz_no, dwm=dwm)
+        CertificateSubject.objects.create(
+            certificate=cert,
+            km_code="01",
+            kmm="材料检测",
+            category="A",
+            state=CertificateSubject.STATE_ISSUED,
+            issued_at=timezone.now(),
+        )
+        return cert
+
+    def _add(self, **kwargs):
+        payload = {
+            "sfzhm": ID_MALE_1980,
+            "change_type": CertificateChange.TYPE_TRANSFER,
+            "change_date": "2026-05-01",
+            "old_unit": "变更检测有限公司",
+            "new_unit": "新东家检测有限公司",
+        }
+        payload.update(kwargs)
+        return self.client.post(reverse("enrollment:cert-change-create"), payload, follow=True)
+
+    # -- 枚举与预览 ------------------------------------------------------
+    def test_type_enum_matches_yida_form(self):
+        values = [value for value, _ in CertificateChange.TYPE_CHOICES]
+        labels = [label for _, label in CertificateChange.TYPE_CHOICES]
+        self.assertEqual(len(values), 17)
+        self.assertEqual(
+            labels,
+            [
+                "增加专业类别",
+                "隐证",
+                "待核查",
+                "收回",
+                "单位注销",
+                "单位合并",
+                "单位分立",
+                "继续教育",
+                "人员流动",
+                "机构名称变更",
+                "从业场所变更",
+                "实操抽查考核结果",
+                "证书管理内容变更",
+                "从业授权项目",
+                "离职",
+                "变更记录隐藏",
+                "营业场所变更",
+            ],
+        )
+        # 扫码页只认 4 种分区映射
+        self.assertEqual(len(CertificateChange.SECTION_MAP), 4)
+
+    def test_manual_add_writes_preview_json_and_audit(self):
+        cert = self._cert()
+        resp = self._add()
+        self.assertContains(resp, "已新增变更记录")
+
+        change = CertificateChange.objects.get()
+        self.assertEqual(change.certificate, cert)
+        self.assertEqual(change.source, CertificateChange.SOURCE_MANUAL)
+        self.assertEqual(change.content, "由 变更检测有限公司 变更为 新东家检测有限公司")
+        self.assertEqual(change.change_date, date(2026, 5, 1))
+        self.assertEqual(
+            json.loads(change.preview),
+            {
+                "date": "2026年05月01日",
+                "type": "人员流动",
+                "content": "由 变更检测有限公司 变更为 新东家检测有限公司",
+            },
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_CERT_CHANGE, object_id=change.id
+            ).exists()
+        )
+
+    def test_manual_add_validates_type_fields_and_certificate(self):
+        self._cert()
+        # 场所变更缺「变更场所」
+        resp = self._add(change_type=CertificateChange.TYPE_PLACE, new_unit="")
+        self.assertContains(resp, "场所变更类记录必须填「变更场所」")
+        # 继续教育缺专业
+        resp = self._add(change_type=CertificateChange.TYPE_EDUCATION)
+        self.assertContains(resp, "继续教育记录必须填「继续教育专业」")
+        # 身份证格式
+        resp = self._add(sfzhm="330101")
+        self.assertContains(resp, "身份证号必须是 18 位")
+        # 没有证书的人
+        resp = self._add(sfzhm=ID_FEMALE_1980)
+        self.assertContains(resp, "变更记录只能登记在已有证书上")
+        self.assertEqual(CertificateChange.objects.count(), 0)
+
+    def test_rows_are_sorted_by_change_date_ascending(self):
+        self._cert()
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_PENDING_CHECK,
+            change_date="2026-03-02",
+            content="待核查：材料补正",
+        )
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_RESIGN,
+            change_date="2026-01-05",
+        )
+        rows = list(services.cert_change_rows(ID_MALE_1980))
+        self.assertEqual([str(row.change_date) for row in rows], ["2026-01-05", "2026-03-02"])
+        self.assertEqual(rows[0].content, "离职")
+        # 台账页按身份证查询，顺序与 service 一致
+        resp = self.client.get(reverse("enrollment:cert-changes"), {"sfzhm": ID_MALE_1980})
+        self.assertContains(resp, "变更记录明细")
+        self.assertEqual(resp.context["total"], 2)
+
+    def test_excel_import_creates_rows_and_reports_bad_lines(self):
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        self._cert()
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["身份证号", "姓名", "变更类型", "变更日期", "原机构", "变更机构", "学分"])
+        sheet.append([ID_MALE_1980, "王一", "机构名称变更", "2026-02-03", "老机构", "新机构", ""])
+        sheet.append([ID_MALE_1980, "王一", "不存在的类型", "2026-02-04", "", "", ""])
+        buffer = BytesIO()
+        book.save(buffer)
+
+        upload = SimpleUploadedFile(
+            "changes.xlsx",
+            buffer.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        resp = self.client.post(
+            reverse("enrollment:cert-change-import"), {"file": upload}, follow=True
+        )
+        html = resp.content.decode()
+        self.assertIn("成功 1 条、失败 1 条", html)
+        self.assertIn("第 3 行", html)
+
+        change = CertificateChange.objects.get()
+        self.assertEqual(change.source, CertificateChange.SOURCE_YIDA)
+        self.assertEqual(change.change_type, CertificateChange.TYPE_INSTITUTION_NAME)
+        self.assertEqual(change.content, "由 老机构 变更为 新机构")
+
+    # -- 扫码页 ----------------------------------------------------------
+    def _seed_all_sections(self):
+        cert = self._cert()
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_INSTITUTION_NAME,
+            change_date="2026-01-10",
+            old_unit="老机构",
+            new_unit="新机构",
+        )
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_TRANSFER,
+            change_date="2026-02-10",
+            old_unit="新机构",
+            new_unit="又一机构",
+        )
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_PLACE,
+            change_date="2026-03-10",
+            old_place="旧址",
+            new_place="新址",
+        )
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_EDUCATION,
+            change_date="2026-04-10",
+            edu_major="主体结构工程现场检测",
+            credit="24",
+        )
+        services.record_cert_change(
+            ID_MALE_1980,
+            actor=self.province,
+            change_type=CertificateChange.TYPE_RESIGN,
+            change_date="2026-05-10",
+        )
+        return cert
+
+    def test_verify_page_renders_four_sections_only(self):
+        cert = self._seed_all_sections()
+        self.client.logout()
+        resp = self.client.get(reverse("enrollment:cert-verify", args=[cert.hgz_no]))
+        self.assertEqual(resp.status_code, 200)
+
+        context = resp.context
+        self.assertEqual(
+            [row["type"] for row in context["institution_records"]], ["整体变更", "人员流动"]
+        )
+        self.assertEqual(context["institution_records"][0]["original"], "老机构")
+        self.assertEqual(context["institution_records"][0]["current"], "新机构")
+        self.assertEqual(len(context["place_records"]), 1)
+        self.assertEqual(context["place_records"][0]["original"], "旧址")
+        self.assertEqual(context["next_education_records"][0]["content"], "主体结构工程现场检测")
+        self.assertEqual(context["next_education_records"][0]["credit"], "24")
+        # type_records 恒空；预览是全量（含只进预览的「离职」）
+        self.assertEqual(context["type_records"], [])
+        self.assertEqual(len(context["modify_records"]), 5)
+        self.assertEqual(context["modify_records"][-1]["type"], "离职")
+        # 离职只出现在预览，不进机构/场所/继续教育任一区块
+        for section in ("institution_records", "place_records", "next_education_records"):
+            self.assertNotIn("离职", [row.get("type") for row in context[section]])
+        self.assertContains(resp, "变更记录预览")
+        self.assertContains(resp, "主体结构工程现场检测")
+
+    def test_verify_masks_id_and_shows_pending_onboarding(self):
+        cert = self._cert(dwm="")
+        self.client.logout()
+        resp = self.client.get(reverse("enrollment:cert-verify", args=[cert.hgz_no]))
+        html = resp.content.decode()
+        self.assertIn("330101********1230", html)
+        self.assertNotIn(ID_MALE_1980, html)
+        self.assertIn("待入职", html)
+
+    def test_verify_unknown_code_renders_frozen_message(self):
+        self.client.logout()
+        resp = self.client.get(reverse("enrollment:cert-verify", args=["浙质检999999"]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "继续教育未完成，合格证已被冻结")
+
+    def test_org_cannot_open_change_desk(self):
+        self.client.force_login(self.org_user)
+        resp = self.client.get(reverse("enrollment:cert-changes"))
+        self.assertEqual(resp.status_code, 403)
+        # 非省协会（普通协会审核员）能看台账但不能手工新增
+        self.client.force_login(self.assoc)
+        self.assertEqual(self.client.get(reverse("enrollment:cert-changes")).status_code, 200)
+        self._cert()
+        resp = self._add()
+        self.assertEqual(resp.status_code, 403)
