@@ -1253,14 +1253,18 @@ def cert_regenerate(request):
 
 @login_required
 def cert_changes(request):
-    """变更记录台账：按身份证查询、按变更日期升序；机构只看本单位持证人员。"""
+    """变更记录台账：按身份证查询、按变更日期升序。
+
+    可见范围与证书台账同一套口径（`services.certificates_for`）：
+    机构只看本单位持证人员、地市协会只看本市人员、省协会全量。
+    """
     sfzhm = (request.GET.get("sfzhm") or "").strip().upper()
+    role = services.role_for(request.user)
     rows = services.cert_change_rows(
         sfzhm,
+        # 省协会不传范围，避免把全量证书塞进 IN 子查询
         certificates=(
-            services.certificates_for(request.user)
-            if services.role_for(request.user) == "unit"
-            else None
+            services.certificates_for(request.user) if role in ("unit", "city") else None
         ),
     )
     return render(
@@ -1479,14 +1483,16 @@ def cert_revoke(request, hgz_no: str):
 # ---------------------------------------------------------------------------
 # 实操考核与结果公示（M6）
 # ---------------------------------------------------------------------------
-def _org_application_for_op(request, application_id: str) -> Application:
-    """机构侧取报名单：只能给自己单位的人录实操成绩。"""
-    unit = services.require_unit(request.user)
+def _op_application(request, application_id: str) -> Application:
+    """取报名单录入实操成绩：机构只能给自己单位的人录，省协会可代录，地市传不到这里。"""
     application = get_object_or_404(
         Application.objects.select_related("pxbm", "batch"), pk=application_id or ""
     )
-    if (application.pxbm.dwid or "") != unit.dwid:
-        raise Http404("报名不存在")
+    role = services.role_for(request.user)
+    if role == "unit":
+        unit = services.require_unit(request.user)
+        if (application.pxbm.dwid or "") != unit.dwid:
+            raise Http404("报名不存在")
     return application
 
 
@@ -1498,12 +1504,21 @@ def _parse_date(raw: str):
 
 @login_required
 def op_scores(request):
-    """机构侧：本单位已审核通过人员的实操成绩录入台。"""
-    unit = services.require_unit(request.user)
+    """实操成绩录入台。
+
+    三档口径与实操待补考、实操确认保持一致：
+    机构只看本单位、可录入；省协会看全省、可代录；地市协会只看本市、只读。
+    """
+    role = services.role_for(request.user)
+    unit = services.require_unit(request.user) if role == "unit" else None
+    can_edit = role in ("unit", "province")
+    area_code = services.city_area(request.user)[0] if role == "city" else ""
     batches = list(PxbmBatch.objects.order_by("-yyyy", "-djc")[:20])
 
     if request.method == "POST":
-        application = _org_application_for_op(request, request.POST.get("application_id"))
+        if not can_edit:
+            raise PermissionDenied("地市协会账号本期只能查看，不能录入实操成绩")
+        application = _op_application(request, request.POST.get("application_id"))
         try:
             services.record_op_score(
                 actor=request.user,
@@ -1524,17 +1539,28 @@ def op_scores(request):
         return redirect("enrollment:op-scores")
 
     batch_id = (request.GET.get("batch_id") or (batches[0].id if batches else "")).strip()
-    applications = (
-        Application.objects.filter(state=Application.STATE_APPROVED, pxbm__dwid=unit.dwid)
-        .select_related("pxbm", "batch")
-        .order_by("pxbm__km_code", "pxbm__xm")
+    applications = Application.objects.filter(state=Application.STATE_APPROVED)
+    scores = OpScore.objects.all()
+    if role == "unit":
+        applications = applications.filter(pxbm__dwid=unit.dwid)
+        scores = scores.filter(dwid=unit.dwid)
+    elif role == "city":
+        applications = applications.filter(services.practice_area_q("pxbm__", area_code))
+        # 地市按本人所属地区收敛（成绩行记的是主体地区，跨地区人员靠报名侧兜住）
+        scores = scores.filter(
+            sfzhm__in=Application.objects.filter(
+                services.practice_area_q("pxbm__", area_code)
+            ).values_list("pxbm__sfzhm", flat=True)
+        )
+    applications = applications.select_related("pxbm", "batch").order_by(
+        "pxbm__km_code", "pxbm__xm"
     )
     if batch_id:
         applications = applications.filter(batch_id=batch_id)
     apps = list(applications[:300])
 
     score_map: dict[tuple[str, str, str, str], OpScore] = {}
-    for score in OpScore.objects.filter(dwid=unit.dwid).order_by("recorded_at"):
+    for score in scores.order_by("recorded_at"):
         score_map[(score.sfzhm.upper(), score.km_code, score.category, score.attempt)] = score
 
     rows = []
@@ -1561,30 +1587,30 @@ def op_scores(request):
         "enrollment/op_scores.html",
         {
             "unit": unit,
+            "can_edit": can_edit,
             "batches": batches,
             "batch_id": batch_id,
             "rows": rows,
-            "recent": OpScore.objects.filter(dwid=unit.dwid).select_related("application").order_by("-recorded_at")[:50],
+            "recent": scores.select_related("application").order_by("-recorded_at")[:50],
             "categories": [(value, f"{value} 类") for value in sorted(services.OP_CATEGORIES)],
             "attempts": OpScore.ATTEMPT_CHOICES,
             "results": OpScore.RESULT_CHOICES,
-            "association": False,
+            "association": role in ("province", "city"),
         },
     )
 
 
 @login_required
 def op_retakes(request):
-    """实操待补考清单：机构只看本单位，省协会看全部。"""
-    if services.role_for(request.user) == "city":
-        raise PermissionDenied("地市协会账号本期不开放实操待补考")
-    association = services.is_association(request.user)
-    dwid = "" if association else services.require_unit(request.user).dwid
-    rows = services.op_retake_rows(dwid=dwid)
+    """实操待补考清单：机构只看本单位、省协会看全部、地市协会只看本市（只读）。"""
+    role = services.role_for(request.user)
+    dwid = services.require_unit(request.user).dwid if role == "unit" else ""
+    area_code = services.city_area(request.user)[0] if role == "city" else ""
+    rows = services.op_retake_rows(dwid=dwid, area_code=area_code)
     return render(
         request,
         "enrollment/op_retakes.html",
-        {"rows": rows, "association": association},
+        {"rows": rows, "association": role in ("province", "city"), "role": role},
     )
 
 

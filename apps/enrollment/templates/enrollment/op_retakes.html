@@ -7,13 +7,13 @@
       <h2>实操待补考清单</h2>
       <p class="page-sub">
         口径：协会已确认、结果不是「通过」，且同科目同类别还没有通过记录。
-        {% if association %}协会视角，全部单位。{% else %}只显示本单位人员。{% endif %}
+        {% if role == "province" %}协会视角，全部单位。{% elif role == "city" %}协会视角，本市（只读）。{% else %}只显示本单位人员。{% endif %}
       </p>
     </div>
     <div class="page-actions">
-      {% if association %}
+      {% if role == "province" %}
       <a class="btn btn-ghost" href="{% url 'enrollment:op-review' %}">实操确认台</a>
-      {% else %}
+      {% elif role == "unit" %}
       <a class="btn btn-ghost" href="{% url 'enrollment:op-scores' %}">录入实操成绩</a>
       {% endif %}
     </div>
@@ -45,7 +45,7 @@
             <div class="empty-inline">
               <strong>没有待补考人员</strong>
               <p>协会确认过的成绩里没有「未通过」记录，说明当前没有需要补考的人员。</p>
-              {% if not association %}
+              {% if role == "unit" %}
               <div class="page-actions">
                 <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:op-scores' %}">去录入实操成绩</a>
               </div>

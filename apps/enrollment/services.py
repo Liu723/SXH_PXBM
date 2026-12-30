@@ -2114,10 +2114,14 @@ def record_op_score(
     note: str = "",
     ip: str = "",
 ) -> OpScore:
-    """机构录入实操考核结果（同一人同科目同类别同轮次只一条，未确认前可改）。"""
-    unit = require_unit(actor)
+    """录入实操考核结果（同一人同科目同类别同轮次只一条，未确认前可改）。
+
+    机构只能给自己单位的人录；省协会（后台账号）可代录任意单位，落库仍记报名单位。
+    """
+    role = role_for(actor)
+    unit = require_unit(actor) if role != "province" else None
     pxbm = application.pxbm
-    if pxbm.dwid != unit.dwid:
+    if unit is not None and pxbm.dwid != unit.dwid:
         raise PermissionDenied(f"{pxbm.xm} 不属于本单位，不能录入实操成绩")
     if application.state != Application.STATE_APPROVED:
         raise ValidationError("报名尚未审核通过，不能录入实操成绩")
@@ -2417,14 +2421,21 @@ def confirm_op_publicity(
     return publicity
 
 
-def op_retake_rows(*, dwid: str = "") -> list[OpScore]:
+def op_retake_rows(*, dwid: str = "", area_code: str = "") -> list[OpScore]:
     """实操待补考：已确认、非通过，且同科目同类别还没有通过记录。
 
     以「人 × 科目 × 类别」的最新口径判断：补考通过后自动从待补考清单消失。
+    `area_code` 给地市协会用，按报名人的从业机构地区收敛（与报名/证书同一套口径）。
     """
     queryset = OpScore.objects.filter(state=OpScore.STATE_CONFIRMED)
     if dwid:
         queryset = queryset.filter(dwid=dwid)
+    elif area_code:
+        queryset = queryset.filter(
+            sfzhm__in=Application.objects.filter(
+                practice_area_q("pxbm__", area_code)
+            ).values_list("pxbm__sfzhm", flat=True)
+        )
     rows = list(queryset.order_by("km_code", "category", "xm"))
     passed = {(row.sfzhm.upper(), row.km_code, row.category) for row in rows if row.passed}
     return [

@@ -6,7 +6,7 @@
     <div>
       <h2>实操成绩录入</h2>
       <p class="page-sub">
-        {{ unit.dwm }}｜结果六值：通过 / 未通过 / 缺考 / 违纪 / 弃考 / 参考；首考与补考分开录，协会确认后不可再改。
+        {% if unit %}{{ unit.dwm }}{% elif role == "city" %}本市（只读）{% else %}全省{% endif %}｜结果六值：通过 / 未通过 / 缺考 / 违纪 / 弃考 / 参考；首考与补考分开录，协会确认后不可再改。
       </p>
     </div>
     <div class="page-actions">
@@ -30,7 +30,7 @@
 </div>
 
 <div class="card">
-  <h2>已审核通过人员 <span class="muted">（可录实操成绩，共 {{ rows|length }} 人）</span></h2>
+  <h2>已审核通过人员 <span class="muted">（{% if can_edit %}可录实操成绩，{% endif %}共 {{ rows|length }} 人）</span></h2>
   <div class="table-wrap">
     <table>
       <thead>
@@ -56,6 +56,7 @@
             {% else %}—{% endif %}
           </td>
           <td>
+            {% if can_edit %}
             <form class="row-actions" method="post" action="{% url 'enrollment:op-scores' %}">
               {% csrf_token %}
               <input type="hidden" name="application_id" value="{{ row.app.id }}">
@@ -75,6 +76,7 @@
               <input class="input-sm w-110" name="note" placeholder="备注">
               <button class="btn btn-primary btn-sm" type="submit">保存</button>
             </form>
+            {% else %}<span class="muted">只读</span>{% endif %}
           </td>
         </tr>
         {% empty %}
@@ -99,7 +101,7 @@
 </div>
 
 <div class="card">
-  <h2>本单位最近录入</h2>
+  <h2>{% if unit %}本单位{% else %}最近{% endif %}录入</h2>
   <div class="table-wrap">
     <table>
       <thead><tr><th>录入时间</th><th>姓名</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>日期</th><th>状态</th></tr></thead>

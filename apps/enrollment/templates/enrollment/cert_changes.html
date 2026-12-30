@@ -139,7 +139,7 @@
           <td colspan="8">
             <div class="empty-inline">
               <strong>没有匹配的变更记录</strong>
-              <p>{% if sfzhm %}该身份证下还没有变更记录，可点上方「新增记录」手工登记。{% else %}还没有任何变更记录；导入历史 Excel 或逐条新增。{% endif %}</p>
+              <p>{% if not can_add %}该身份证下还没有变更记录。{% elif sfzhm %}该身份证下还没有变更记录，可点上方「新增记录」手工登记。{% else %}还没有任何变更记录；导入历史 Excel 或逐条新增。{% endif %}</p>
               {% if sfzhm %}
               <div class="page-actions">
                 <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-changes' %}">查看全部记录</a>

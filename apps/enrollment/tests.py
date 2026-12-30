@@ -1867,6 +1867,66 @@ class OpAssessmentTests(TestCase):
         self.assertEqual(str(score.score), "88.00")
         self.assertEqual(str(score.exam_date), "2026-04-10")
 
+    def test_op_scores_and_retakes_share_scope_across_roles(self):
+        """实操成绩与待补考同口径：机构本单位、地市本市只读、省协会全省可操作。"""
+        hz = self._approved(name="杭州人", sfzhm="330101199701011230")
+        nb = self._approved(name="宁波人", sfzhm="330101199701011242", dwid="dw-op2")
+        nb.pxbm.area_code, nb.pxbm.area_name = "02", "宁波"
+        nb.pxbm.save(update_fields=["area_code", "area_name"])
+        self._confirmed(hz, result="fail")
+        # 宁波人属另一机构，由省协会代录后确认
+        services.record_op_score(
+            actor=self.province,
+            application=nb,
+            category="A",
+            attempt=OpScore.ATTEMPT_FIRST,
+            result=OpScore.RESULT_FAIL,
+        )
+        services.confirm_op_scores(actor=self.assoc, batch=self.batch)
+
+        city = User.objects.create_user("city-op-scope", password="pw-city")
+        city.groups.add(Group.objects.get_or_create(name="地市协会")[0])
+        CityAccount.objects.create(user=city, area_code="01", area_name="杭州")
+
+        # 读取范围：机构 1 / 地市（杭州）1 / 省协会 2
+        for user, expected in ((self.org_user, 1), (city, 1), (self.province, 2)):
+            self.client.force_login(user)
+            resp = self.client.get(reverse("enrollment:op-scores"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(len(resp.context["rows"]), expected, user.username)
+            resp = self.client.get(reverse("enrollment:op-retakes"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(len(resp.context["rows"]), expected, user.username)
+
+        # 省协会可代录他单位人员：落库仍记报名单位
+        self.client.force_login(self.province)
+        resp = self.client.post(
+            reverse("enrollment:op-scores"),
+            {
+                "application_id": nb.id,
+                "category": "B",
+                "attempt": OpScore.ATTEMPT_FIRST,
+                "result": OpScore.RESULT_PASS,
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        proxy = OpScore.objects.get(sfzhm=nb.pxbm.sfzhm, category="B")
+        self.assertEqual(proxy.dwid, "dw-op2")
+
+        # 地市协会只读：录入一律 403
+        self.client.force_login(city)
+        resp = self.client.post(
+            reverse("enrollment:op-scores"),
+            {
+                "application_id": hz.id,
+                "category": "B",
+                "attempt": OpScore.ATTEMPT_FIRST,
+                "result": OpScore.RESULT_PASS,
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertFalse(OpScore.objects.filter(sfzhm=hz.pxbm.sfzhm, category="B").exists())
+
 
 class CertificateChangeTests(TestCase):
     """M7：变更记录 18 种枚举、手工新增/Excel 导入、扫码页四分区与冻结文案。"""
@@ -2149,6 +2209,35 @@ class CertificateChangeTests(TestCase):
         self.assertContains(resp, "本单位新东家")
         self.assertContains(resp, "外单位新东家")
         self.assertContains(self._add(), "已新增变更记录")
+
+    def test_city_change_desk_is_scoped_by_area(self):
+        """地市协会按从业地区收敛，与证书台账同一套范围（杭州看不到宁波）。"""
+        own = self._cert()
+        own.area_code, own.area_name = "01", "杭州"
+        own.save(update_fields=["area_code", "area_name"])
+        other = self._cert(sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099103")
+        other.area_code, other.area_name = "02", "宁波"
+        other.save(update_fields=["area_code", "area_name"])
+        for cert, new_unit in ((own, "本市新东家"), (other, "外市新东家")):
+            services.record_cert_change(
+                cert.sfzhm,
+                actor=self.province,
+                change_type=CertificateChange.TYPE_TRANSFER,
+                change_date="2026-05-01",
+                old_unit="变更检测有限公司",
+                new_unit=new_unit,
+            )
+
+        city = User.objects.create_user("city-m7", password="pw-city")
+        city.groups.add(Group.objects.get_or_create(name="地市协会")[0])
+        CityAccount.objects.create(user=city, area_code="01", area_name="杭州")
+        self.client.force_login(city)
+        resp = self.client.get(reverse("enrollment:cert-changes"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "本市新东家")
+        self.assertNotContains(resp, "外市新东家")
+        # 地市只读：页面不出新增/导入入口
+        self.assertNotContains(resp, "手工新增变更记录")
 
 
 class EduRenewalTests(TestCase):
