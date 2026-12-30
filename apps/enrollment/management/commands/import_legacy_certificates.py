@@ -183,6 +183,10 @@ class Command(BaseCommand):
                         dwm=(p["dwm"] or "")[:300],
                         area_code=(p["area_code"] or "")[:2],
                         area_name=(p["area_name"] or "")[:36],
+                        # 老库只有单一单位：主体与从业先取同值，从业侧待宜搭字段覆盖
+                        practice_unit_name=(p["dwm"] or "")[:300],
+                        practice_area_code=(p["area_code"] or "")[:2],
+                        practice_area_name=(p["area_name"] or "")[:36],
                         hgz_no=p["hgz_no"][:32],
                         cert_no=p["hgz_no"][:32],
                         source=Certificate.SOURCE_LEGACY,

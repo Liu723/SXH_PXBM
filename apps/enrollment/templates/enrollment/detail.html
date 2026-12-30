@@ -29,8 +29,8 @@
       <dt>性别</dt><dd>{{ pxbm.xb }}</dd>
       <dt>身份证</dt><dd>{{ pxbm.sfzhm }}</dd>
       <dt>报名年龄</dt><dd>{{ pxbm.age2|default:"—" }}</dd>
-      <dt>单位</dt><dd>{{ pxbm.dwm }}（{{ pxbm.dwid }}）</dd>
-      <dt>地区</dt><dd>{{ pxbm.area_name|default:pxbm.area_code|default:"—" }}</dd>
+      <dt>主体机构</dt><dd>{{ pxbm.dwm }}（{{ pxbm.dwid }}）｜{{ pxbm.area_name|default:pxbm.area_code|default:"—" }}</dd>
+      <dt>从业机构</dt><dd>{{ pxbm.practice_unit_name|default:pxbm.dwm|default:"—" }}｜{{ pxbm.practice_area_name|default:pxbm.area_name|default:pxbm.practice_area_code|default:"—" }}</dd>
       <dt>科目</dt><dd>{{ pxbm.kmm }}（{{ pxbm.km_code }}）</dd>
       <dt>学历 / 职称</dt><dd>{{ pxbm.xl|default:"—" }} / {{ pxbm.zc|default:"—" }}</dd>
     </dl>

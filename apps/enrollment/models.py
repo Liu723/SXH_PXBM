@@ -95,6 +95,19 @@ class PxbmRegistration(models.Model):
     area_name = models.CharField("地区（报名时）", max_length=36, null=True, blank=True, default="")
     dwid = models.CharField("单位ID（报名时）", max_length=36, null=True, blank=True, default="")
     dwm = models.CharField("单位名（报名时）", max_length=300, null=True, blank=True, default="")
+    # 单位两套口径（老表没有的列，同 `unit` 外键一样属新系统补列）：
+    # 上面 `dwid/dwm/area_*` 是**主体机构**（报名时的账号绑定单位），
+    # 下面三个是**从业机构**（人员真实工作单位，宜搭 8D65 从业机构字段导入后覆盖）。
+    # 地市协会看报名/编班/考试一律按 `practice_area_code` 收敛。
+    practice_unit_name = models.CharField(
+        "从业机构名称（报名时）", max_length=300, null=True, blank=True, default=""
+    )
+    practice_area_code = models.CharField(
+        "从业机构地区代码（报名时）", max_length=2, null=True, blank=True, default=""
+    )
+    practice_area_name = models.CharField(
+        "从业机构地区名称（报名时）", max_length=36, null=True, blank=True, default=""
+    )
     unit = models.ForeignKey(
         "Unit",
         on_delete=models.SET_NULL,
@@ -102,7 +115,7 @@ class PxbmRegistration(models.Model):
         blank=True,
         db_column="unit_id",
         related_name="registrations",
-        verbose_name="单位主数据",
+        verbose_name="主体机构主数据",
     )
     km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
     kmm = models.CharField("科目名", max_length=60, null=True, blank=True, default="")
@@ -1678,6 +1691,19 @@ class Certificate(models.Model):
     """证书主表：一人一张（按身份证唯一），科目明细在 `CertificateSubject`。
 
     `state` 只区分「有效 / 已撤」，发证进度看科目行的 `pre_issued → issued`。
+
+    单位两套口径（2026-12-30 业务定稿，老系统只有单一单位，宜搭拆成四个字段）：
+
+    - **主体机构**=`dwid/dwm/area_code/area_name`+`unit` 外键：证书挂在哪个机构名下，
+      对应宜搭 8D65「主体机构名称」`textField_logkj5xz` /「主体机构地区」
+      `textField_logkj5y0`；历史数据来自老库证书记录的单位与发证地区。
+    - **从业机构**=`practice_unit_name/practice_area_code/practice_area_name`：
+      持证人真实工作单位，对应宜搭「从业机构名称」`multiSelectField_logkj5y1`
+      （备用 `textareaField_m03ajeu9`）/「从业机构地区」`textField_lsafpv4k`。
+      地市协会可见范围按**从业机构地区**收敛（分公司跨地区场景听人的，不听证的）。
+
+    两套字段各自独立，不相互覆盖：历史数据先取同一个值，等宜搭从业机构字段
+    导进来后再由回填命令覆盖从业侧。
     """
 
     STATE_VALID = "valid"
@@ -1701,10 +1727,13 @@ class Certificate(models.Model):
     id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
     xm = models.CharField("姓名", max_length=32, blank=True, default="")
     sfzhm = models.CharField("身份证号码", max_length=18, unique=True)
-    dwid = models.CharField("单位ID", max_length=36, blank=True, default="")
-    dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
-    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
-    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    dwid = models.CharField("主体机构ID", max_length=36, blank=True, default="")
+    dwm = models.CharField("主体机构名称", max_length=300, blank=True, default="")
+    area_code = models.CharField("主体机构地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("主体机构地区名称", max_length=36, blank=True, default="")
+    practice_unit_name = models.CharField("从业机构名称", max_length=300, blank=True, default="")
+    practice_area_code = models.CharField("从业机构地区代码", max_length=2, blank=True, default="")
+    practice_area_name = models.CharField("从业机构地区名称", max_length=36, blank=True, default="")
     unit = models.ForeignKey(
         Unit,
         on_delete=models.SET_NULL,
@@ -1712,7 +1741,7 @@ class Certificate(models.Model):
         blank=True,
         db_column="unit_id",
         related_name="certificates",
-        verbose_name="单位主数据",
+        verbose_name="主体机构主数据",
     )
     # 合格证编号：对外唯一编号（二维码、SOAP pxzbh、换证都认它）
     hgz_no = models.CharField("合格证编号", max_length=32, unique=True)

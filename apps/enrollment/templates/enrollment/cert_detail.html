@@ -27,7 +27,8 @@
     <dl class="kv">
       <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
       <dt>来源</dt><dd>{{ cert.get_source_display }}</dd>
-      <dt>单位</dt><dd>{{ cert.dwm|default:"—" }}{% if cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
+      <dt>主体机构</dt><dd>{{ cert.dwm|default:"—" }}{% if cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
+      <dt>从业机构</dt><dd>{{ cert.practice_unit_name|default:cert.dwm|default:"—" }}{% if cert.practice_area_name %}（{{ cert.practice_area_name }}）{% elif cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
     </dl>
   </div>
 </div>

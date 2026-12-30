@@ -157,11 +157,26 @@ def city_area(user) -> tuple[str, str]:
     return account.area_code, account.area_name
 
 
-def scoped_by_area(queryset, user, field: str = "area_code"):
-    """地市账号按本地区收敛；省协会与机构保持原查询。"""
+def practice_area_q(prefix: str, area_code: str) -> Q:
+    """从业机构地区过滤（带历史兜底）。
+
+    地市协会的可见范围按**从业机构地区**（人真实工作地区）收敛，不看主体机构地区。
+    两套字段刚拆分、历史数据还没回填从业侧时，`practice_area_code` 为空的行
+    按主体地区算，避免老数据整片掉出可见范围。
+    """
+    practice = f"{prefix}practice_area_code"
+    subject = f"{prefix}area_code"
+    return Q(**{practice: area_code}) | (
+        (Q(**{f"{practice}__isnull": True}) | Q(**{practice: ""}))
+        & Q(**{subject: area_code})
+    )
+
+
+def scoped_by_area(queryset, user, prefix: str = ""):
+    """地市账号按本地区（从业机构地区）收敛；省协会与机构保持原查询。"""
     if role_for(user) == "city":
         area_code, _area_name = city_area(user)
-        return queryset.filter(**{field: area_code})
+        return queryset.filter(practice_area_q(prefix, area_code))
     return queryset
 
 
@@ -181,7 +196,8 @@ def certificates_for(user):
     """后台证书查询的数据范围（登录后按角色收敛）。
 
     - 机构：只看本单位持证人员（证书登记单位是本机构，或该人报名过本机构）；
-    - 地市协会：只看本地区证书（按 `Certificate.area_code`，跨地区即空集）；
+    - 地市协会：只看本市人员（按**从业机构地区** `practice_area_code`，
+      为空的历史数据按主体地区兜底；跨地区即空集）；
     - 省协会（后台账号）：全量；
     - 未登录：空集（页面本身还有 `login_required` 兜底）。
     """
@@ -197,7 +213,7 @@ def certificates_for(user):
         queryset = queryset.filter(Q(dwid=unit.dwid) | Q(sfzhm__in=sfzhm))
     elif role == "city":
         area_code, _area_name = city_area(user)
-        queryset = queryset.filter(area_code=area_code)
+        queryset = queryset.filter(practice_area_q("", area_code))
     return queryset
 
 
@@ -308,6 +324,11 @@ def create_application(*, actor, batch, data: dict, ip: str = "") -> Application
         area_name=unit.area_name,
         dwid=unit.dwid,
         dwm=unit.dwm,
+        # 历史口径：老系统只有单一单位，从业机构先取主体机构同值；
+        # 从业侧等宜搭字段导入后由 backfill_certificate_area 覆盖。
+        practice_unit_name=unit.dwm,
+        practice_area_code=unit.area_code,
+        practice_area_name=unit.area_name,
         unit=unit.unit,
         addt=timezone.now(),
         zt=PxbmRegistration.ZT_REGISTERED,
@@ -1607,6 +1628,9 @@ def _pre_issue_one(
     dwm: str = "",
     area_code: str = "",
     area_name: str = "",
+    practice_unit_name: str = "",
+    practice_area_code: str = "",
+    practice_area_name: str = "",
     source: str = Certificate.SOURCE_PUBLICITY,
     ip: str = "",
 ) -> dict:
@@ -1626,6 +1650,10 @@ def _pre_issue_one(
             dwm=(dwm or "")[:300],
             area_code=(area_code or "")[:2],
             area_name=(area_name or "")[:36],
+            # 从业机构缺省先取主体机构同值（老系统单一单位口径）
+            practice_unit_name=(practice_unit_name or dwm or "")[:300],
+            practice_area_code=(practice_area_code or area_code or "")[:2],
+            practice_area_name=(practice_area_name or area_name or "")[:36],
             unit=unit_by_dwid(dwid or ""),
             hgz_no=allocated,
             source=source,
@@ -1734,6 +1762,9 @@ def pre_issue_publicity(publicity: PromisePublicity, *, actor, ip: str = "") -> 
                 dwm=person.dwm or (pxbm.dwm if pxbm else ""),
                 area_code=pxbm.area_code if pxbm else "",
                 area_name=pxbm.area_name if pxbm else "",
+                practice_unit_name=pxbm.practice_unit_name if pxbm else "",
+                practice_area_code=pxbm.practice_area_code if pxbm else "",
+                practice_area_name=pxbm.practice_area_name if pxbm else "",
                 actor=actor,
                 ip=ip,
             )
@@ -3366,6 +3397,10 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
                 dwm=(person.get("dwm") or "")[:300],
                 area_code=(person.get("area_code") or "")[:2],
                 area_name=(person.get("area_name") or "")[:36],
+                # 老系统单一单位：从业机构先取主体同值，等宜搭从业字段覆盖
+                practice_unit_name=(person.get("dwm") or "")[:300],
+                practice_area_code=(person.get("area_code") or "")[:2],
+                practice_area_name=(person.get("area_name") or "")[:36],
                 unit=unit_by_dwid(person.get("dwid") or ""),
                 hgz_no=prev_no,
                 cert_no=prev_no,

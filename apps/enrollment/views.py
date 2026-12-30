@@ -112,9 +112,14 @@ def _association_only(request) -> None:
             raise PermissionDenied("地市协会账号本期只能查看，不能办理业务")
 
 
-def _city_scope(request, queryset, field: str = "area_code"):
-    """地市账号按本地区收敛；省协会保持全量。"""
-    return services.scoped_by_area(queryset, request.user, field)
+def _city_scope(request, queryset, prefix: str = ""):
+    """地市账号按本地区（从业机构地区）收敛；省协会保持全量。"""
+    return services.scoped_by_area(queryset, request.user, prefix)
+
+
+def _pxbm_in_city(pxbm, area_code: str) -> bool:
+    """报名人的从业机构地区是否属于该地市（从业为空时按主体地区兜底）。"""
+    return ((pxbm.practice_area_code or "") or (pxbm.area_code or "")) == area_code
 
 
 def _readable_application(request, pk: str) -> Application:
@@ -127,7 +132,7 @@ def _readable_application(request, pk: str) -> Application:
         application = get_object_or_404(
             Application.objects.select_related("pxbm"), pk=pk
         )
-        if (application.pxbm.area_code or "") != area_code:
+        if not _pxbm_in_city(application.pxbm, area_code):
             raise Http404("报名不存在")
         return application
     return _org_application(request, pk)
@@ -405,7 +410,7 @@ def review_list(request):
     _association_only(request)
     state = request.GET.get("state") or Application.STATE_SUBMITTED
     queryset = Application.objects.select_related("pxbm", "batch").order_by("-updated_at")
-    queryset = _city_scope(request, queryset, "pxbm__area_code")
+    queryset = _city_scope(request, queryset, "pxbm__")
     if state != "all":
         queryset = queryset.filter(state=state)
     return render(
@@ -423,7 +428,7 @@ def review_detail(request, pk: str):
     )
     if services.role_for(request.user) == "city":
         area_code, _area_name = services.city_area(request.user)
-        if (application.pxbm.area_code or "") != area_code:
+        if not _pxbm_in_city(application.pxbm, area_code):
             raise Http404("报名不存在")
     return render(
         request,
@@ -508,11 +513,11 @@ def review_photo_decide(request, pk: str):
 # 培训编班 / 考试计划 / 成绩（M4 第二段，全部协会人工动作）
 # ---------------------------------------------------------------------------
 def _classes_in_area(area_code: str):
-    """地市范围：有本地区学员的班级（班级本身没有地区列，按学员地区收敛）。"""
+    """地市范围：有本市学员的班级（班级本身没有地区列，按学员从业地区收敛）。"""
     return PxbmClass.objects.filter(
-        id__in=Application.objects.filter(pxbm__area_code=area_code).values(
-            "pxbm__class_id"
-        )
+        id__in=Application.objects.filter(
+            services.practice_area_q("pxbm__", area_code)
+        ).values("pxbm__class_id")
     )
 
 
@@ -562,8 +567,8 @@ def class_detail(request, pk: str):
     if services.role_for(request.user) == "city":
         area_code, _area_name = services.city_area(request.user)
         if not Application.objects.filter(
-            pxbm__class_id=pk, pxbm__area_code=area_code
-        ).exists():
+            services.practice_area_q("pxbm__", area_code)
+        ).filter(pxbm__class_id=pk).exists():
             raise Http404("班级不存在")
     members_qs = Application.objects.filter(pxbm__class_id=pk)
     candidates_qs = Application.objects.filter(
@@ -573,8 +578,10 @@ def class_detail(request, pk: str):
         pxbm__djc=class_obj.djc,
     ).exclude(pxbm__class_id=pk)
     if area_code:
-        members_qs = members_qs.filter(pxbm__area_code=area_code)
-        candidates_qs = candidates_qs.filter(pxbm__area_code=area_code)
+        members_qs = members_qs.filter(services.practice_area_q("pxbm__", area_code))
+        candidates_qs = candidates_qs.filter(
+            services.practice_area_q("pxbm__", area_code)
+        )
     members = list(members_qs.select_related("pxbm").order_by("pxbm__xm"))
     candidates = [
         app
@@ -685,14 +692,14 @@ def exam_detail(request, pk: str):
     if services.role_for(request.user) == "city":
         area_code, _area_name = services.city_area(request.user)
         if class_obj is None or not Application.objects.filter(
-            pxbm__class_id=class_obj.id, pxbm__area_code=area_code
-        ).exists():
+            services.practice_area_q("pxbm__", area_code)
+        ).filter(pxbm__class_id=class_obj.id).exists():
             raise Http404("考试计划不存在")
     members = []
     if class_obj is not None:
         members_qs = Application.objects.filter(pxbm__class_id=class_obj.id)
         if area_code:
-            members_qs = members_qs.filter(pxbm__area_code=area_code)
+            members_qs = members_qs.filter(services.practice_area_q("pxbm__", area_code))
         members = list(members_qs.select_related("pxbm").order_by("pxbm__xm"))
     latest_score: dict[str, KsglKscjPxz] = {}
     for score in KsglKscjPxz.objects.filter(kscc_id=plan.kscc_id).order_by("addt"):

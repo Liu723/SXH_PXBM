@@ -227,13 +227,23 @@ Copy-Item .env.example .env
 | 角色 | 判定 | 数据范围 | 写动作 |
 |---|---|---|---|
 | 省协会 | `is_staff` / `is_superuser` 后台管理账号 | 全省 | 全部业务 |
-| 地市协会 | 「地市协会」组 + `enroll_city_account.area_code` | 本地区报名 / 证书 / 有本地学员的班级与考试计划 | 只读 |
+| 地市协会 | 「地市协会」组 + `enroll_city_account.area_code` | 本市**从业机构地区**的报名 / 证书 / 有本地学员的班级与考试计划 | 只读 |
 | 机构 | 其余登录账号 | 本单位（`UnitAccount.dwid`） | 本单位报名、材料、实操成绩 |
 
+- 单位两套口径（2026-12-30 业务定稿）：老系统人员与单位单一绑定，宜搭拆成四个字段——
+  **主体机构**名称/地区（8D65 `textField_logkj5xz` / `textField_logkj5y0`，落
+  `enroll_certificate.dwid/dwm/area_code/area_name` 与 `pxbm.dwid/dwm/area_code/area_name`）与
+  **从业机构**名称/地区（8D65 `multiSelectField_logkj5y1`（备用 `textareaField_m03ajeu9`）/
+  `textField_lsafpv4k`，落 `practice_unit_name/practice_area_code/practice_area_name`）。
+  **从业机构地区才是人真实工作地区**，地市协会按它看人；两套字段各自独立，不相互覆盖；
 - 地市协会跨地区访问一律 404 / 空集；未绑定地区的账号直接 403 并提示联系省协会绑定；
 - 科目与单位不再手填：报名/编班按 `enroll_subject` 下拉，换证继续教育专业按培训证科目下拉；历史自由文本作为「历史科目」选项保留可查；
 - 单位主数据从演练库 `legacy_row(DW)` 导入（不连 Oracle）：`python manage.py import_legacy_units`（幂等，可回填报名/证书/账号的单位外键）；
-- 证书地区码回填：`python manage.py backfill_certificate_area`。链路是「证书自身单位 → 老人员表 `legacy_row(MAN)` 按身份证取**最新有效**单位的 `DWID` → `DW` 地区码 → `13 其它` 兜底」；只处理空值与 `13 其它`，幂等，支持 `--dry-run`；命令末尾会打印只读核对（证书地区与单位地区/人员表地区不一致的条数，属「老证发证地区」与「单位现地区」的口径差，不自动改写）。
+- 两套机构维度回填：`python manage.py backfill_certificate_area`（幂等，支持 `--dry-run`）。
+  从业机构走「老人员表 `legacy_row(MAN)` 按身份证取**最新有效**单位的 `DWID` → `DW` 单位名与地区码」，
+  一个人多条历史记录按 `ADDT` 倒序、跳过 `IS_MAY_DEL`/`IS_LOCK`；主体机构按证书/报名自身单位归位，
+  解析不到时只在为空时兜底。报告分四组数：从业地区改写/首次填充、主体地区纠正/补齐、
+  两套地区不一致（主体≠从业，分公司跨地区场景）、无法确定（并用主体值兜底），另附两套地区分布。
 
 **状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
 
