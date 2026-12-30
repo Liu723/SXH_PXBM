@@ -236,3 +236,5 @@ CERT_QR_URL = os.environ.get(
 )
 # 撤证动作限「省协会」角色（超级管理员除外）
 CERT_PROVINCE_GROUP = os.environ.get("CERT_PROVINCE_GROUP", "省协会")
+# 地市协会角色（预留，介于机构与省协会之间；本期只读）
+CITY_ASSOCIATION_GROUP = os.environ.get("CITY_ASSOCIATION_GROUP", "地市协会")

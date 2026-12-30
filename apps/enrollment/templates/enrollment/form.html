@@ -1,114 +1,115 @@
 {% extends "enrollment/base.html" %}
 {% block title %}{% if mode == "create" %}新建报名{% else %}修改报名{% endif %}{% endblock %}
 {% block content %}
-<div class="card">
-  <div class="page-head">
-    <div>
-      <h2>{% if mode == "create" %}新建报名{% else %}修改报名{% endif %}</h2>
-      <p class="page-sub">
-        单位：{{ unit.dwm }}｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}
-        <span class="muted">（单位与地区取账号绑定，不可在此修改）</span>
-      </p>
-    </div>
-    <div class="page-actions">
-      <a class="btn btn-ghost" href="{% if application %}{% url 'enrollment:detail' application.id %}{% else %}{% url 'enrollment:my-list' %}{% endif %}">返回</a>
+<h1 class="title">{% if mode == "create" %}新建报名{% else %}修改报名{% endif %}</h1>
+<form method="post">
+  {% csrf_token %}
+  <div class="formtable">
+    <table border="0" cellspacing="1" cellpadding="0">
+      <tbody>
+        {% if mode == "create" %}
+        <tr>
+          <th style="width:130px;">报名批次：</th>
+          <td>
+            <select class="text1" name="batch_id" id="batch_id" style="width:360px;">
+              {% for batch in batches %}
+              <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>
+                {{ batch.yyyy }} 年第 {{ batch.djc }} 次 · {{ batch.t1|date:"Y-m-d" }} ~ {{ batch.t2|date:"Y-m-d" }}
+              </option>
+              {% endfor %}
+            </select>
+            <span class="muted">单位：{{ unit.dwm }}｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}</span>
+          </td>
+        </tr>
+        {% endif %}
+        <tr>
+          <th>姓名：</th>
+          <td>
+            {{ form.xm }}
+            {% if form.xm.errors %}<span class="red">{{ form.xm.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>性别：</th>
+          <td>
+            {{ form.xb }}
+            {% if form.xb.errors %}<span class="red">{{ form.xb.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>身份证号：</th>
+          <td>
+            {{ form.sfzhm }}<span class="muted">（18 位，性别与出生日期需与号码一致）</span>
+            {% if form.sfzhm.errors %}<span class="red">{{ form.sfzhm.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>学历：</th>
+          <td>
+            {{ form.xl }}
+            {% if form.xl.errors %}<span class="red">{{ form.xl.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>职称：</th>
+          <td>
+            {{ form.zc }}
+            {% if form.zc.errors %}<span class="red">{{ form.zc.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>专业：</th>
+          <td>
+            {{ form.zy }}
+            {% if form.zy.errors %}<span class="red">{{ form.zy.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>科目代码：</th>
+          <td>
+            {{ form.km_code }}<span class="muted">（2 位科目代码，与科目名称一一对应）</span>
+            {% if form.km_code.errors %}<span class="red">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>科目名称：</th>
+          <td>
+            {{ form.kmm }}
+            {% if form.kmm.errors %}<span class="red">{{ form.kmm.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>是否住宿：</th>
+          <td>
+            {{ form.is_zs }}
+            {% if form.is_zs.errors %}<span class="red">{{ form.is_zs.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>备注：</th>
+          <td>
+            {{ form.bz }}
+            {% if form.bz.errors %}<span class="red">{{ form.bz.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        {% if form.non_field_errors %}
+        <tr>
+          <th>提　示：</th>
+          <td class="red">{{ form.non_field_errors|join:"；" }}</td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+    <div class="btnbox">
+      <input type="submit" class="btn tj" value="提 交">
+      <a class="btn" href="{% if application %}{% url 'enrollment:detail' application.id %}{% else %}{% url 'enrollment:my-list' %}{% endif %}">关 闭</a>
     </div>
   </div>
-</div>
-
-<div class="card">
-  <form method="post">
-    {% csrf_token %}
-    {% if form.non_field_errors %}
-      <div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>
-    {% endif %}
-
-    {% if mode == "create" %}
-    <h2>报名批次</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="batch_id">报名批次（培训报名年）</label>
-        <select name="batch_id" id="batch_id">
-          {% for batch in batches %}
-          <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>
-            {{ batch.yyyy }} 年第 {{ batch.djc }} 次 · {{ batch.t1|date:"Y-m-d" }} ~ {{ batch.t2|date:"Y-m-d" }}
-          </option>
-          {% endfor %}
-        </select>
-      </div>
-    </div>
-    {% endif %}
-
-    <h2>基本信息</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="{{ form.xm.id_for_label }}">{{ form.xm.label }}<span class="req">*</span></label>
-        {{ form.xm }}
-        {% if form.xm.errors %}<span class="err">{{ form.xm.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.xb.id_for_label }}">{{ form.xb.label }}<span class="req">*</span></label>
-        {{ form.xb }}
-        {% if form.xb.errors %}<span class="err">{{ form.xb.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.sfzhm.id_for_label }}">{{ form.sfzhm.label }}<span class="req">*</span></label>
-        {{ form.sfzhm }}
-        {% if form.sfzhm.errors %}<span class="err">{{ form.sfzhm.errors|join:"；" }}</span>{% else %}<span class="hint">18 位，性别与出生日期需与号码一致</span>{% endif %}
-      </div>
-    </div>
-
-    <h2>学历与专业</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="{{ form.xl.id_for_label }}">{{ form.xl.label }}</label>
-        {{ form.xl }}
-        {% if form.xl.errors %}<span class="err">{{ form.xl.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.zc.id_for_label }}">{{ form.zc.label }}</label>
-        {{ form.zc }}
-        {% if form.zc.errors %}<span class="err">{{ form.zc.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.zy.id_for_label }}">{{ form.zy.label }}</label>
-        {{ form.zy }}
-        {% if form.zy.errors %}<span class="err">{{ form.zy.errors|join:"；" }}</span>{% endif %}
-      </div>
-    </div>
-
-    <h2>报考科目与其他</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="{{ form.km_code.id_for_label }}">{{ form.km_code.label }}<span class="req">*</span></label>
-        {{ form.km_code }}
-        {% if form.km_code.errors %}<span class="err">{{ form.km_code.errors|join:"；" }}</span>{% else %}<span class="hint">2 位科目代码，与科目名称一一对应</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.kmm.id_for_label }}">{{ form.kmm.label }}<span class="req">*</span></label>
-        {{ form.kmm }}
-        {% if form.kmm.errors %}<span class="err">{{ form.kmm.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.is_zs.id_for_label }}">{{ form.is_zs.label }}</label>
-        {{ form.is_zs }}
-        {% if form.is_zs.errors %}<span class="err">{{ form.is_zs.errors|join:"；" }}</span>{% endif %}
-      </div>
-      <div class="field">
-        <label for="{{ form.bz.id_for_label }}">{{ form.bz.label }}</label>
-        {{ form.bz }}
-        {% if form.bz.errors %}<span class="err">{{ form.bz.errors|join:"；" }}</span>{% endif %}
-      </div>
-    </div>
-
-    <div class="notice">
-      保存后为「草稿」状态，需要在详情页上传报名照片并提交审核；同一个「批次 + 科目 + 身份证」只能报名一次。
-    </div>
-
-    <div class="row-actions" style="margin-top:14px">
-      <button class="btn btn-primary" type="submit">保存</button>
-      <a class="btn btn-ghost" href="{% if application %}{% url 'enrollment:detail' application.id %}{% else %}{% url 'enrollment:my-list' %}{% endif %}">取消</a>
-    </div>
-  </form>
-</div>
+  <div class="tisbox">
+    <p class="tit">温馨提示：</p>
+    <p>1、保存后为「草稿」状态，需要在详情页上传报名照片并提交审核；</p>
+    <p>2、同一个「批次 + 科目 + 身份证」只能报名一次；</p>
+    <p>3、单位与地区取账号绑定，不在此处修改。</p>
+  </div>
+</form>
 {% endblock %}

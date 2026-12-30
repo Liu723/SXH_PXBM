@@ -56,6 +56,9 @@ from .models import (
 from . import cert_pdf, cert_storage, legacy_major
 
 ASSOCIATION_GROUP = "协会审核"
+# 地市协会（预留）：对应老系统 MAN.land_ty='dq' 的地区管理员，按 area_code 看本市数据；
+# 位于机构与省协会之间，本期只读（不开放审核、发证、撤证等写动作）。
+CITY_ASSOCIATION_GROUP = "地市协会"
 
 STATE_TO_ZT = {
     Application.STATE_DRAFT: PxbmRegistration.ZT_REGISTERED,
@@ -74,12 +77,41 @@ AGE_LIMIT = {"男": 65, "女": 60}
 # ---------------------------------------------------------------------------
 # 账号与权限
 # ---------------------------------------------------------------------------
+def _in_groups(user, names) -> bool:
+    return bool(user.groups.filter(name__in=set(names)).exists())
+
+
+def role_for(user) -> str:
+    """账号角色：unit / city / association / province / anonymous。
+
+    优先级 province > association > city > unit，与老系统按 MAN.land_ty 分流
+    登录框架（xh→协会、jcdw→机构、dq→地区）的做法一致。
+    """
+    if not getattr(user, "is_authenticated", False):
+        return "anonymous"
+    if user.is_superuser or _in_groups(user, {settings.CERT_PROVINCE_GROUP}):
+        return "province"
+    if user.is_staff or _in_groups(user, {ASSOCIATION_GROUP}):
+        return "association"
+    if _in_groups(user, {CITY_ASSOCIATION_GROUP}):
+        return "city"
+    return "unit"
+
+
 def is_association(user) -> bool:
-    """协会侧账号：后台管理员、「协会审核」组或「省协会」组。"""
+    """协会侧读权限：后台管理员、「协会审核」「省协会」「地市协会」组。"""
     if not getattr(user, "is_authenticated", False):
         return False
-    names = {ASSOCIATION_GROUP, settings.CERT_PROVINCE_GROUP}
-    return bool(user.is_staff or user.groups.filter(name__in=names).exists())
+    if user.is_staff:
+        return True
+    return _in_groups(
+        user, {ASSOCIATION_GROUP, settings.CERT_PROVINCE_GROUP, CITY_ASSOCIATION_GROUP}
+    )
+
+
+def is_city_association(user) -> bool:
+    """地市协会账号：仅当没有更高角色时成立（见 role_for 的优先级）。"""
+    return role_for(user) == "city"
 
 
 def is_province_association(user) -> bool:
@@ -89,6 +121,11 @@ def is_province_association(user) -> bool:
     if user.is_superuser:
         return True
     return user.groups.filter(name=settings.CERT_PROVINCE_GROUP).exists()
+
+
+def can_operate(user) -> bool:
+    """协会侧写权限：地市协会本期只读，不参与审核、发证、撤证等写动作。"""
+    return role_for(user) in ("association", "province")
 
 
 def unit_for(user) -> UnitAccount | None:

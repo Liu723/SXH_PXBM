@@ -71,8 +71,16 @@ def _org_application(request, pk: str) -> Application:
 
 
 def _association_only(request) -> None:
-    if not services.is_association(request.user):
+    """协会侧页面守卫：机构（及未登录）403；地市协会可读、不可写。
+
+    写动作统一走 POST，所以「地市协会只读」在这一处就能兜住；
+    将来要给地市放开某项业务，把对应视图改成 GET 之外的专用校验即可。
+    """
+    role = services.role_for(request.user)
+    if role in ("unit", "anonymous"):
         raise PermissionDenied("只有协会审核人员可以访问审核台")
+    if request.method != "GET" and not services.can_operate(request.user):
+        raise PermissionDenied("地市协会账号本期只能查看，不能办理业务")
 
 
 def _readable_application(request, pk: str) -> Application:

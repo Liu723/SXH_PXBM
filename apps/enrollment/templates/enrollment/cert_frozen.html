@@ -5,25 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>证书查验 · 合格证已被冻结</title>
   <style>
-    :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --brand:#1f3a5f;
-      --danger:#b91c1c; --danger-soft:#fef2f2; --danger-line:#fecaca; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:#f6f7f9; color:var(--ink);
-      font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
-    .wrap { max-width:520px; margin:56px auto; padding:0 16px; }
-    .brandbar { background:var(--brand); color:#fff; border-radius:8px 8px 0 0;
-      padding:13px 18px; font-size:15px; font-weight:600; }
-    .card { background:#fff; border:1px solid var(--line); border-top:0;
-      border-radius:0 0 8px 8px; padding:26px 24px; text-align:center; }
-    .mark { width:44px; height:44px; margin:0 auto 14px; border-radius:50%;
-      background:var(--danger-soft); border:1px solid var(--danger-line); color:var(--danger);
-      font-size:22px; font-weight:600; line-height:42px; }
-    .message { font-size:16px; font-weight:600; color:var(--danger); margin:0 0 8px; }
-    .no { font-size:12.5px; color:var(--muted); margin:0 0 14px;
-      font-family:ui-monospace,Consolas,monospace; }
-    .tip { font-size:12.5px; color:var(--muted); line-height:1.7; margin:0;
-      border-top:1px dashed var(--line); padding-top:14px; }
-    .muted { color:var(--muted); font-size:12px; }
+    /* 老系统 css_px.css 配色（冻结提示页） */
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #fbfbfb; color: #333;
+      font: 12px tahoma, arial, "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    .wrap { max-width: 560px; margin: 40px auto; padding: 0 10px; }
+    .brandbar { background: #0a70bf; color: #fff; padding: 10px 14px; font-size: 14px; }
+    .card { background: #fff; border: 1px solid #ddd; border-top: 0; padding: 24px 20px;
+      text-align: center; }
+    .mark { font-size: 30px; font-weight: bold; color: #a90505; line-height: 34px;
+      margin-bottom: 10px; }
+    .message { font-size: 16px; font-weight: bold; color: #a90505; margin: 0 0 8px; }
+    .no { font-size: 12px; color: #888; margin: 0 0 12px;
+      font-family: Consolas, "Courier New", monospace; }
+    .tip { font-size: 12px; color: #888; line-height: 22px; margin: 0;
+      border-top: 1px dashed #ddd; padding-top: 10px; }
+    .muted { color: #888; font-size: 12px; }
   </style>
 </head>
 <body>

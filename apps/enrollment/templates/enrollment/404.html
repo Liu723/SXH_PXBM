@@ -1,19 +1,31 @@
 {% extends "enrollment/base.html" %}
 {% block title %}页面不存在{% endblock %}
 {% block content %}
-<div class="card">
-  <div class="empty">
-    <div style="font-size:34px;font-weight:600;color:#c7d2dd;line-height:1.1;letter-spacing:.04em">404</div>
-    <strong>没有找到这个页面</strong>
-    <p>地址可能已经变更，或者这条记录已被删除。可以从下面的入口重新进入；扫码查验请直接扫证书上的二维码。</p>
-    <div class="page-actions">
-      {% if association %}
-      <a class="btn btn-primary" href="{% url 'enrollment:review-list' %}">回到审核台</a>
-      {% else %}
-      <a class="btn btn-primary" href="{% url 'enrollment:my-list' %}">回到我的报名</a>
-      {% endif %}
-      <a class="btn btn-ghost" href="/accounts/login/">重新登录</a>
-    </div>
-  </div>
+<h1 class="title">页面不存在</h1>
+<div class="formtable">
+  <table border="0" cellspacing="1" cellpadding="0">
+    <tbody>
+      <tr>
+        <th style="width:130px;">当前角色：</th>
+        <td>{{ role_label }}{% if user.is_authenticated %}（{{ user.username }}）{% endif %}</td>
+      </tr>
+      <tr>
+        <th>可以前往：</th>
+        <td>
+          {% if role == "anonymous" %}
+          <a class="button1" href="/accounts/login/">去登录</a>
+          {% else %}
+          <a class="button1" href="{{ role_home }}">回到{{ role_label }}首页</a>
+          {% endif %}
+          <a class="button3" href="/accounts/login/">切换账号</a>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、地址可能已经变更，或者这条记录已被删除；</p>
+  <p>2、证书扫码查验请直接扫证书上的二维码，不要手工拼地址。</p>
 </div>
 {% endblock %}

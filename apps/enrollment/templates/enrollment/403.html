@@ -1,19 +1,36 @@
 {% extends "enrollment/base.html" %}
 {% block title %}无权访问{% endblock %}
 {% block content %}
-<div class="card">
-  <div class="empty">
-    <div style="font-size:34px;font-weight:600;color:#c7d2dd;line-height:1.1;letter-spacing:.04em">403</div>
-    <strong>当前账号没有访问这一页的权限</strong>
-    <p>审核台页面只对协会账号开放（「协会审核」或「省协会」组）；机构账号只能查看本单位数据。如需开通，请联系协会管理员调整账号分组。</p>
-    <div class="page-actions">
-      {% if association %}
-      <a class="btn btn-primary" href="{% url 'enrollment:review-list' %}">回到审核台</a>
-      {% else %}
-      <a class="btn btn-primary" href="{% url 'enrollment:my-list' %}">回到我的报名</a>
-      {% endif %}
-      <a class="btn btn-ghost" href="/accounts/login/">切换账号</a>
-    </div>
-  </div>
+<h1 class="title">无权访问</h1>
+<div class="formtable">
+  <table border="0" cellspacing="1" cellpadding="0">
+    <tbody>
+      <tr>
+        <th style="width:130px;">当前角色：</th>
+        <td>{{ role_label }}{% if user.is_authenticated %}（{{ user.username }}）{% endif %}</td>
+      </tr>
+      <tr>
+        <th>角色说明：</th>
+        <td>{{ role_hint }}</td>
+      </tr>
+      <tr>
+        <th>可以前往：</th>
+        <td>
+          {% if role == "anonymous" %}
+          <a class="button1" href="/accounts/login/">去登录</a>
+          {% else %}
+          <a class="button1" href="{{ role_home }}">回到{{ role_label }}首页</a>
+          {% endif %}
+          <a class="button3" href="/accounts/login/">切换账号</a>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、审核台页面只对协会账号开放（协会审核 / 地市协会 / 省协会），机构账号只能查看本单位数据；</p>
+  <p>2、地市协会账号本期只能查看本市数据，审核、发证等业务暂由省协会办理；</p>
+  <p>3、账号角色需要调整时，请联系协会管理员修改账号分组。</p>
 </div>
 {% endblock %}
