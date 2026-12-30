@@ -48,6 +48,7 @@ urlpatterns = [
     path("certs/pre-issue/", views.cert_pre_issue, name="cert-pre-issue"),
     path("certs/issue/", views.cert_issue, name="cert-issue"),
     path("certs/renew/", views.cert_renew, name="cert-renew"),
+    path("certs/regenerate/", views.cert_regenerate, name="cert-regenerate"),
     # 变更记录台账（M7）：同样必须在 <str:hgz_no>/ 之前
     path("certs/changes/", views.cert_changes, name="cert-changes"),
     path("certs/changes/new/", views.cert_change_create, name="cert-change-create"),

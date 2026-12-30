@@ -16,11 +16,18 @@
     </div>
   </div>
   <div class="stats" style="margin:14px 0 0">
-    <div class="stat"><div class="k">证书总数</div><div class="n">{{ total }}</div></div>
+    <div class="stat"><div class="k">{% if role == "unit" %}本单位证书数{% else %}证书总数{% endif %}</div><div class="n">{{ total }}</div></div>
     <div class="stat{% if pending_count %} is-warn{% endif %}"><div class="k">待发证科目</div><div class="n">{{ pending_count }}</div></div>
   </div>
+  {% if role == "unit" %}
+  <div class="notice">
+    机构账号只显示本单位持证人员（证书登记单位为本机构，或该人在本机构报过名）；
+    发证、换证、撤证等动作只对协会侧开放。
+  </div>
+  {% endif %}
 </div>
 
+{% if can_operate %}
 <div class="card">
   <h2>公示后预发证</h2>
   <form class="toolbar" method="post" action="{% url 'enrollment:cert-pre-issue' %}" style="margin-bottom:0">
@@ -82,6 +89,24 @@
     <button class="btn btn-primary" type="submit">换证（沿用原编号）</button>
   </form>
 </div>
+
+<div class="card">
+  <h2>按身份证重出证书 <span class="muted">（原对外手工接口，页面直接可用）</span></h2>
+  <form class="toolbar" method="post" action="{% url 'enrollment:cert-regenerate' %}" style="margin-bottom:0">
+    {% csrf_token %}
+    <div class="field" style="min-width:260px">
+      <label>身份证号<span class="req">*</span></label>
+      <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
+    </div>
+    <button class="btn btn-primary" type="submit">重出证书 PDF</button>
+  </form>
+  <div class="notice">
+    与对外接口 <code>GET /api/v1/association/gen_single_certificate?id_no=…</code> 走同一段服务：
+    有「待发证」科目先发证，再按剩余有效科目重出 PDF；已无有效科目则删掉 PDF 返回「撤证成功」。
+    对外的 GET 契约不变，这里只多记一条操作人。
+  </div>
+</div>
+{% endif %}
 
 <div class="card">
   <h2>证书列表</h2>

@@ -24,6 +24,11 @@ UNIT_MENU = [
         ("op-scores", "实操成绩"),
         ("op-retakes", "待补考"),
     ]},
+    # 机构只能查本单位持证人员（数据范围在 services.certificates_for 收敛）
+    {"key": "zs", "label": "证书查询", "items": [
+        ("cert-list", "本单位证书"),
+        ("cert-changes", "变更记录"),
+    ]},
 ]
 
 # 协会菜单：对应老系统 framexh.jsp 的一级菜单（注册审核/培训管理/考试报名/…）
@@ -138,6 +143,7 @@ ALIASES = {
     "cert-pre-issue": "cert-list",
     "cert-issue": "cert-list",
     "cert-renew": "cert-list",
+    "cert-regenerate": "cert-list",
     "cert-revoke": "cert-list",
     "cert-pdf": "cert-list",
     "cert-change-create": "cert-changes",

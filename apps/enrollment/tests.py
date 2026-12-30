@@ -352,6 +352,41 @@ class EnrollmentFlowTests(TestCase):
         self.assertContains(resp, "身份证号与所选性别不一致")
         self.assertEqual(Application.objects.count(), 0)
 
+    # -- 上传限制与审计 IP -----------------------------------------------
+    def test_upload_rejects_bad_type_and_oversize(self):
+        self._create()
+        application = Application.objects.get()
+        resp = self.client.post(
+            reverse("enrollment:photo-upload", args=[application.id]),
+            {"photo": SimpleUploadedFile("p.gif", b"GIF89a", content_type="image/gif")},
+            follow=True,
+        )
+        self.assertContains(resp, "照片只支持")
+        self.assertFalse(PxbmPhoto.objects.exists())
+
+        big = SimpleUploadedFile(
+            "学历证明.pdf", b"%PDF-1.4" + b"0" * (3 * 1024 * 1024), content_type="application/pdf"
+        )
+        with self.settings(UPLOAD_MATERIAL_MAX_BYTES=2 * 1024 * 1024):
+            resp = self.client.post(
+                reverse("enrollment:material-upload", args=[application.id]),
+                {"kind": "education", "file": big},
+                follow=True,
+            )
+        self.assertContains(resp, "材料不能超过")
+        self.assertFalse(application.materials.exists())
+
+    def test_audit_ip_uses_x_forwarded_for(self):
+        self._create()
+        application = Application.objects.get()
+        self.client.post(
+            reverse("enrollment:photo-upload", args=[application.id]),
+            {"photo": SimpleUploadedFile("p.jpg", JPEG, content_type="image/jpeg")},
+            HTTP_X_FORWARDED_FOR="203.0.113.9, 10.0.0.2",
+        )
+        audit = AuditLog.objects.filter(action=AuditLog.ACTION_PHOTO_UPLOAD).latest("created_at")
+        self.assertEqual(audit.ip, "203.0.113.9")
+
 
 class TrainingAndScoreTests(TestCase):
     """M4 第二段：编班 → 考试计划 → 录成绩。"""
@@ -1122,11 +1157,86 @@ class CertificateTests(TestCase):
         self.assertContains(resp, "请先完成公示确认")
         self.assertFalse(Certificate.objects.exists())
 
-    def test_org_cannot_open_cert_desk(self):
+    def test_org_cert_desk_is_scoped_read_only(self):
         self.client.force_login(self.org_user)
-        self.assertEqual(self.client.get(reverse("enrollment:cert-list")).status_code, 403)
+        # 机构可以进台账，但数据范围只到本单位（详见 test_cert_list_scope_by_role）
+        self.assertEqual(self.client.get(reverse("enrollment:cert-list")).status_code, 200)
+        # 发证类写动作仍只对协会侧开放
         self.assertEqual(
             self.client.post(reverse("enrollment:cert-issue"), {}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("enrollment:cert-regenerate"), {"id_no": ID_MALE_1980}
+            ).status_code,
+            403,
+        )
+
+    def test_cert_list_scope_by_role(self):
+        """后台证书查询按角色收敛：机构只看本单位，协会看全量。"""
+        self._application(name="王一", sfzhm=ID_MALE_1980)  # 报名过 dw-c1
+        own = self._simple_cert(hgz_no="浙质检099011")
+        other = Certificate.objects.create(
+            sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099012", dwid="dw-other"
+        )
+
+        self.client.force_login(self.org_user)
+        resp = self.client.get(reverse("enrollment:cert-list"))
+        self.assertContains(resp, own.hgz_no)
+        self.assertNotContains(resp, other.hgz_no)
+        # 越权直接 404，不提示「存在但无权限」
+        self.assertEqual(
+            self.client.get(reverse("enrollment:cert-detail", args=[other.hgz_no])).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(reverse("enrollment:cert-detail", args=[own.hgz_no])).status_code,
+            200,
+        )
+
+        self.client.force_login(self.assoc)
+        resp = self.client.get(reverse("enrollment:cert-list"))
+        self.assertContains(resp, own.hgz_no)
+        self.assertContains(resp, other.hgz_no)
+
+    def test_number_ledger_ignores_legacy_series(self):
+        """台账起点只认同号段编号：上岗证/旧合格证的大数字不能抬高流水。"""
+        Certificate.objects.create(sfzhm="330101199001011111", xm="老证一", hgz_no="999999999")
+        Certificate.objects.create(sfzhm="330101199001011112", xm="老证二", hgz_no="019246")
+        with override_settings(CERT_HGZ_INITIAL=1000, CERT_HGZ_WIDTH=6):
+            self.assertEqual(services.next_hgz_no(), "浙质检001001")
+
+    def test_pre_issue_rerun_keeps_revoked_subject(self):
+        """预发证重跑只推进「待发证」行，已撤证原样保留。"""
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        self._pre_issue(publicity)
+        cert = Certificate.objects.get()
+        subject = cert.subjects.get()
+        subject.state = CertificateSubject.STATE_REVOKED
+        subject.save(update_fields=["state"])
+
+        resp = self._pre_issue(publicity)
+        self.assertContains(resp, "跳过 1 条")
+        subject.refresh_from_db()
+        self.assertEqual(subject.state, CertificateSubject.STATE_REVOKED)
+
+    def test_single_renew_is_idempotent(self):
+        """单证换证重复提交不叠加换证次数与变更记录。"""
+        publicity = self._publicity([("王一", ID_MALE_1980)])
+        self._pre_issue(publicity)
+        self.client.post(reverse("enrollment:cert-issue"), {"publicity_id": publicity.id})
+
+        payload = {"id_no": ID_MALE_1980, "edu_major": "主体结构工程现场检测"}
+        self.client.post(reverse("enrollment:cert-renew"), payload, follow=True)
+        self.client.post(reverse("enrollment:cert-renew"), payload, follow=True)
+
+        cert = Certificate.objects.get()
+        self.assertEqual(cert.renew_count, 1)
+        self.assertEqual(
+            CertificateChange.objects.filter(
+                change_type=CertificateChange.TYPE_EDUCATION
+            ).count(),
+            1,
         )
 
     # -- 取号：事务内递增 + 唯一约束 --------------------------------------
@@ -1246,8 +1356,13 @@ class CertificateTests(TestCase):
         self.assertEqual(payload["code"], 200, payload)
         self.assertIn(f"/enroll/cert-pdf/{cert.sfzhm}/", payload["data"])
         self.assertTrue(self._pdf_file(cert.sfzhm).exists())
-        # 再走本地下载口能取到同一份 PDF（本地后端公开只读，模拟预签名地址）
-        resp = self.client.get(reverse("enrollment:cert-pdf", args=[cert.sfzhm]))
+        # 本地下载口要登录且限协会角色（匿名 302 去登录，机构 403，协会 200）
+        url = reverse("enrollment:cert-pdf", args=[cert.sfzhm])
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.org_user)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.assoc)
+        resp = self.client.get(url)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "application/pdf")
 
@@ -1983,16 +2098,35 @@ class CertificateChangeTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "继续教育未完成，合格证已被冻结")
 
-    def test_org_cannot_open_change_desk(self):
+    def test_org_change_desk_is_scoped(self):
+        own = self._cert()
+        own.dwid = "dw-m7"
+        own.save(update_fields=["dwid"])
+        other = self._cert(sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099102")
+        other.dwid = "dw-other"
+        other.save(update_fields=["dwid"])
+        for cert, new_unit in ((own, "本单位新东家"), (other, "外单位新东家")):
+            services.record_cert_change(
+                cert.sfzhm,
+                actor=self.province,
+                change_type=CertificateChange.TYPE_TRANSFER,
+                change_date="2026-05-01",
+                old_unit="变更检测有限公司",
+                new_unit=new_unit,
+            )
+
         self.client.force_login(self.org_user)
-        resp = self.client.get(reverse("enrollment:cert-changes"))
-        self.assertEqual(resp.status_code, 403)
-        # 非省协会（普通协会审核员）能看台账但不能手工新增
-        self.client.force_login(self.assoc)
         self.assertEqual(self.client.get(reverse("enrollment:cert-changes")).status_code, 200)
-        self._cert()
-        resp = self._add()
-        self.assertEqual(resp.status_code, 403)
+        resp = self.client.get(reverse("enrollment:cert-changes"))
+        self.assertContains(resp, "本单位新东家")
+        self.assertNotContains(resp, "外单位新东家")
+
+        # 协会审核员看全量，但手工新增仍限省协会
+        self.client.force_login(self.assoc)
+        resp = self.client.get(reverse("enrollment:cert-changes"))
+        self.assertContains(resp, "本单位新东家")
+        self.assertContains(resp, "外单位新东家")
+        self.assertEqual(self._add().status_code, 403)
 
 
 class EduRenewalTests(TestCase):
@@ -2218,9 +2352,11 @@ class EduRenewalTests(TestCase):
         self.assertIn("未找到人员照片", item.error)
         self.assertEqual(item.attempts, 1)
         cert.refresh_from_db()
-        self.assertEqual(cert.renew_count, 0)  # 事务回滚，没有半途换证
+        # 换证先落库、PDF 后出：PDF 失败不回滚换证，明细记失败后可重试
+        self.assertEqual(cert.renew_count, 1)
+        self.assertIn("换证已落库", item.error)
 
-        # 补上照片后重试：只重试失败明细，且不会重复换证
+        # 补上照片后重试：只补 PDF，不重复换证
         self._photo()
         services.retry_edu_task(task, actor=self.assoc)
         item.refresh_from_db()
@@ -2498,6 +2634,43 @@ class EduSubjectGranularityTests(TestCase):
         self.assertIsNone(pending.converted_at)
         cert.refresh_from_db()
         self.assertEqual(cert.renew_count, 0)
+
+    # -- 换证不复活已撤证科目 / A-B 两行不猜 --------------------------------
+    def test_conversion_does_not_revive_revoked_subject(self):
+        cert = self._person()
+        legacy = self._legacy(cert, "见证取样检测（房建）", "建筑材料及构配件")
+        revoked = self._current(cert, "建筑材料及构配件", "A")
+        revoked.state = CertificateSubject.STATE_REVOKED
+        revoked.save(update_fields=["state"])
+        self._photo()
+
+        batch = self._batch()
+        self._finish(batch, legacy)
+        task = services.run_edu_renewal(batch, actor=self.assoc)
+
+        self.assertEqual(task.failed, 1)
+        item = task.items.get()
+        self.assertIn("已撤证", item.error)
+        revoked.refresh_from_db()
+        self.assertEqual(revoked.state, CertificateSubject.STATE_REVOKED)
+        self.assertFalse(cert.subjects.filter(prev_cert_no="").exclude(pk=revoked.pk).exists())
+
+    def test_conversion_refuses_ambiguous_ab_rows(self):
+        cert = self._person()
+        self._current(cert, "建筑材料及构配件", "A")
+        self._current(cert, "建筑材料及构配件", "B")
+
+        with self.assertRaises(ValidationError) as ctx:
+            services._current_subject(cert, "建筑材料及构配件", now=timezone.now())
+        self.assertIn("判不出", "；".join(ctx.exception.messages))
+
+        # 撤掉 B 类后唯一「已发证且未撤证」的 A 类行承接换证
+        CertificateSubject.objects.filter(certificate=cert, category="B").update(
+            state=CertificateSubject.STATE_REVOKED
+        )
+        row, created = services._current_subject(cert, "建筑材料及构配件", now=timezone.now())
+        self.assertFalse(created)
+        self.assertEqual(row.category, "A")
 
     # -- 映射：一对多自选 / 已取消 / 写法归并 -------------------------------
     def test_multi_or_targets_are_self_selected(self):

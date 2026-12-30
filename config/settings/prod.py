@@ -9,7 +9,15 @@ import os
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F401,F403
-from .base import BASE_DIR, env_list
+from .base import BASE_DIR, env_int, env_list
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
 
 DEBUG = False
 
@@ -31,6 +39,28 @@ if not os.environ.get("DB_PASSWORD"):
 # nginx 反代到本机 gunicorn，需要保留原始 Host 与协议
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# ---- HTTPS 开关与安全 Cookie ----
+# 对外入口目前是 HTTP（47.97.211.136:8080），所以「全站转 HTTPS + Secure Cookie」
+# 必须显式打开：证书没配好时打开会导致整站登不进，因此默认关闭、由环境变量控制。
+# 打开（DJANGO_HTTPS_ENABLED=1）后 301 跳转、Secure Cookie 与 HSTS 一起生效。
+HTTPS_ENABLED = _flag("DJANGO_HTTPS_ENABLED")
+SECURE_SSL_REDIRECT = HTTPS_ENABLED
+SESSION_COOKIE_SECURE = HTTPS_ENABLED
+CSRF_COOKIE_SECURE = HTTPS_ENABLED
+SECURE_HSTS_SECONDS = env_int(
+    "DJANGO_SECURE_HSTS_SECONDS", 31536000 if HTTPS_ENABLED else 0
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = HTTPS_ENABLED
+SECURE_HSTS_PRELOAD = False
+
+# 与协议无关、始终生效的硬化项
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+X_FRAME_OPTIONS = "DENY"
 
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 

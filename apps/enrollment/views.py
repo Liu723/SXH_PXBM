@@ -56,6 +56,16 @@ from .models import (
 
 
 def _ip(request) -> str:
+    """审计日志的来源 IP：优先取反代写入的 `X-Forwarded-For` 第一段。
+
+    生产是 nginx → gunicorn，`REMOTE_ADDR` 恒为 127.0.0.1，直接用会把所有
+    审计记录写成同一个本机地址；`X-Forwarded-For` 由 nginx 追加真实客户端。
+    """
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    for part in forwarded.split(","):
+        candidate = part.strip()
+        if candidate:
+            return candidate
     return request.META.get("REMOTE_ADDR", "")
 
 
@@ -103,6 +113,13 @@ def _sniff_mime(content: bytes, filename: str = "") -> str:
     if content[:8] == b"\x89PNG\r\n\x1a\n":
         return "image/png"
     return mimetypes.guess_type(filename or "")[0] or "application/octet-stream"
+
+
+def _form_errors(form) -> str:
+    """表单错误压成一行提示（上传口的类型/大小限制直接给用户看）。"""
+    return "；".join(
+        error for errors in form.errors.values() for error in errors
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +246,7 @@ def photo_upload(request, pk: str):
     application = _org_application(request, pk)
     form = PhotoForm(request.POST, request.FILES)
     if not form.is_valid():
-        messages.error(request, "请选择照片文件")
+        messages.error(request, _form_errors(form) or "请选择照片文件")
         return redirect("enrollment:detail", pk=application.id)
     upload = form.cleaned_data["photo"]
     try:
@@ -263,7 +280,7 @@ def material_upload(request, pk: str):
     application = _org_application(request, pk)
     form = MaterialForm(request.POST, request.FILES)
     if not form.is_valid():
-        messages.error(request, "材料表单不完整（类型、文件必填）")
+        messages.error(request, _form_errors(form) or "材料表单不完整（类型、文件必填）")
         return redirect("enrollment:detail", pk=application.id)
     try:
         services.add_material(
@@ -955,18 +972,28 @@ def publicity_export(request, pk: str):
 # ---------------------------------------------------------------------------
 @login_required
 def cert_list(request):
-    _association_only(request)
+    """证书台账：机构只看本单位持证人员，地市/协会/省协会看全量。
+
+    发证类动作（预发证、一键发证、换证、重出证）仍只对协会侧写角色开放，
+    模板用 `can_operate` 控制区块显示，视图侧由各自动作再校验一次。
+    """
     keyword = (request.GET.get("q") or "").strip()
-    queryset = Certificate.objects.all().order_by("-created_at")
+    queryset = services.certificates_for(request.user).order_by("-created_at")
     if keyword:
         queryset = queryset.filter(
             Q(xm__icontains=keyword)
             | Q(sfzhm__icontains=keyword)
             | Q(hgz_no__icontains=keyword)
         )
-    publicities = PromisePublicity.objects.filter(
-        state=PromisePublicity.STATE_PUBLISHED
-    ).order_by("-confirmed_at")[:50]
+    can_operate = services.can_operate(request.user)
+    publicities = (
+        PromisePublicity.objects.filter(state=PromisePublicity.STATE_PUBLISHED).order_by(
+            "-confirmed_at"
+        )[:50]
+        if can_operate
+        else PromisePublicity.objects.none()
+    )
+    scope = services.certificates_for(request.user)
     return render(
         request,
         "enrollment/certs.html",
@@ -974,18 +1001,23 @@ def cert_list(request):
             "rows": queryset.prefetch_related("subjects")[:200],
             "keyword": keyword,
             "publicities": publicities,
-            "total": Certificate.objects.count(),
-            "pending_count": CertificateSubject.objects.filter(
-                state=CertificateSubject.STATE_PRE_ISSUED
-            ).count(),
+            "total": scope.count(),
+            "pending_count": scope.filter(
+                subjects__state=CertificateSubject.STATE_PRE_ISSUED
+            )
+            .values("pk")
+            .distinct()
+            .count(),
+            "can_operate": can_operate,
+            "role": services.role_for(request.user),
         },
     )
 
 
 @login_required
 def cert_detail(request, hgz_no: str):
-    _association_only(request)
-    cert = get_object_or_404(Certificate, hgz_no=hgz_no)
+    """证书详情：数据范围同台账，机构按本单位收敛，越权直接 404。"""
+    cert = get_object_or_404(services.certificates_for(request.user), hgz_no=hgz_no)
     legacy_rows = [
         services.conversion_chain(row)
         for row in cert.subjects.filter(kind=CertificateSubject.KIND_PREV)
@@ -1009,6 +1041,7 @@ def cert_detail(request, hgz_no: str):
                 state=CertificateSubject.STATE_PRE_ISSUED, kind=CertificateSubject.KIND_CERT
             ).count(),
             "can_revoke": services.is_province_association(request.user),
+            "can_operate": services.can_operate(request.user),
         },
     )
 
@@ -1088,11 +1121,57 @@ def cert_renew(request):
 
 
 @login_required
-def cert_changes(request):
-    """变更记录台账（协会）：按身份证查询、按变更日期升序。"""
+@require_POST
+def cert_regenerate(request):
+    """按身份证重出证书 PDF：把对外手工接口内部化，页面直接可用。
+
+    与 `GET /api/v1/association/gen_single_certificate` 走同一段服务
+    （`services.gen_single_certificate`），区别是这里记操作人、失败用页面提示；
+    对外 GET 的契约与返回格式不变。
+    """
     _association_only(request)
+    id_no = (request.POST.get("id_no") or "").strip()
+    try:
+        result = services.gen_single_certificate(
+            id_no, actor=request.user, ip=_ip(request)
+        )
+    except (ValidationError, cert_pdf.CertificateError) as exc:
+        message = (
+            "；".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        )
+        messages.error(request, message)
+        return redirect("enrollment:cert-list")
+
+    data = result["data"]
+    cert = result.get("certificate")
+    if data is None:
+        messages.warning(request, f"身份证 {id_no} 没有证书记录，无需重出")
+    elif data == "撤证成功":
+        messages.warning(
+            request,
+            f"{cert.xm if cert else id_no}：已无有效科目，证书 PDF 已删除（撤证成功）",
+        )
+    else:
+        messages.success(
+            request,
+            f"已重出证书 PDF：{cert.xm}｜{result.get('hgz_no', '')}，"
+            f"本次新发证 {result.get('issued', 0)} 条；下载地址 600 秒内有效：{data}",
+        )
+    return redirect("enrollment:cert-list")
+
+
+@login_required
+def cert_changes(request):
+    """变更记录台账：按身份证查询、按变更日期升序；机构只看本单位持证人员。"""
     sfzhm = (request.GET.get("sfzhm") or "").strip().upper()
-    rows = services.cert_change_rows(sfzhm)
+    rows = services.cert_change_rows(
+        sfzhm,
+        certificates=(
+            services.certificates_for(request.user)
+            if services.role_for(request.user) == "unit"
+            else None
+        ),
+    )
     return render(
         request,
         "enrollment/cert_changes.html",
@@ -1793,8 +1872,16 @@ def edu_task_retry(request, pk: str):
     return redirect("enrollment:edu-task", pk=task.id)
 
 
+@login_required
 def cert_pdf_file(request, sfzhm: str):
-    """本地演练后端的证书 PDF 下载口（OSS 后端下不会用到）。"""
+    """本地演练后端的证书 PDF 下载口（OSS 后端下不会用到）。
+
+    证书 PDF 含姓名、身份证、照片，等同个人证件，不能匿名可取：
+    必须登录且限协会角色。生产对外接口返回的是 OSS 600 秒预签名地址，
+    不经过这个站内下载口。
+    """
+    if not services.is_association(request.user):
+        raise PermissionDenied("只有协会人员可以下载证书 PDF")
     storage = cert_storage.get_storage()
     if not isinstance(storage, cert_storage.LocalCertificateStorage):
         raise Http404("证书 PDF 由对象存储直出")

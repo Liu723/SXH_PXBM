@@ -66,7 +66,7 @@
       </tbody>
     </table>
   </div>
-  {% if pending %}
+  {% if pending and can_operate %}
   <form class="toolbar" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:14px 0 0">
     {% csrf_token %}
     <input type="hidden" name="hgz_no" value="{{ cert.hgz_no }}">

@@ -3,6 +3,16 @@
 from __future__ import annotations
 
 from django import forms
+from django.conf import settings
+from django.core.validators import FileExtensionValidator
+
+
+def _too_large(upload, limit: int) -> bool:
+    return bool(upload) and upload.size > limit
+
+
+def _mb(limit: int) -> str:
+    return f"{limit // (1024 * 1024)} MB"
 
 
 class ApplicationForm(forms.Form):
@@ -35,7 +45,19 @@ class ApplicationForm(forms.Form):
 
 
 class PhotoForm(forms.Form):
-    photo = forms.FileField(label="报名照片")
+    photo = forms.FileField(
+        label="报名照片",
+        validators=[FileExtensionValidator(settings.UPLOAD_PHOTO_EXTENSIONS)],
+        error_messages={
+            "invalid_extension": f"照片只支持 {'、'.join(settings.UPLOAD_PHOTO_EXTENSIONS)} 格式",
+        },
+    )
+
+    def clean_photo(self):
+        upload = self.cleaned_data["photo"]
+        if _too_large(upload, settings.UPLOAD_PHOTO_MAX_BYTES):
+            raise forms.ValidationError(f"照片不能超过 {_mb(settings.UPLOAD_PHOTO_MAX_BYTES)}")
+        return upload
 
 
 class MaterialForm(forms.Form):
@@ -48,8 +70,24 @@ class MaterialForm(forms.Form):
         ],
         label="材料类型",
     )
-    file = forms.FileField(label="材料文件")
+    file = forms.FileField(
+        label="材料文件",
+        validators=[FileExtensionValidator(settings.UPLOAD_MATERIAL_EXTENSIONS)],
+        error_messages={
+            "invalid_extension": (
+                f"材料只支持 {'、'.join(settings.UPLOAD_MATERIAL_EXTENSIONS)} 格式"
+            ),
+        },
+    )
     note = forms.CharField(max_length=200, required=False, label="备注")
+
+    def clean_file(self):
+        upload = self.cleaned_data["file"]
+        if _too_large(upload, settings.UPLOAD_MATERIAL_MAX_BYTES):
+            raise forms.ValidationError(
+                f"材料不能超过 {_mb(settings.UPLOAD_MATERIAL_MAX_BYTES)}"
+            )
+        return upload
 
 
 class ClassForm(forms.Form):
@@ -133,5 +171,21 @@ class PromiseForm(forms.Form):
 
 
 class PromiseMaterialForm(forms.Form):
-    file = forms.FileField(label="承诺材料")
+    file = forms.FileField(
+        label="承诺材料",
+        validators=[FileExtensionValidator(settings.UPLOAD_MATERIAL_EXTENSIONS)],
+        error_messages={
+            "invalid_extension": (
+                f"材料只支持 {'、'.join(settings.UPLOAD_MATERIAL_EXTENSIONS)} 格式"
+            ),
+        },
+    )
     note = forms.CharField(max_length=200, required=False, label="备注")
+
+    def clean_file(self):
+        upload = self.cleaned_data["file"]
+        if _too_large(upload, settings.UPLOAD_MATERIAL_MAX_BYTES):
+            raise forms.ValidationError(
+                f"材料不能超过 {_mb(settings.UPLOAD_MATERIAL_MAX_BYTES)}"
+            )
+        return upload

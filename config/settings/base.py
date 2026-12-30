@@ -238,3 +238,12 @@ CERT_QR_URL = os.environ.get(
 CERT_PROVINCE_GROUP = os.environ.get("CERT_PROVINCE_GROUP", "省协会")
 # 地市协会角色（预留，介于机构与省协会之间；本期只读）
 CITY_ASSOCIATION_GROUP = os.environ.get("CITY_ASSOCIATION_GROUP", "地市协会")
+
+# ---- 上传限制（照片 / 材料 / Excel 导入）----
+# 只收业务需要的少数格式，并限单文件大小：上传口不限流会被超大文件拖垮 worker。
+UPLOAD_PHOTO_MAX_BYTES = env_int("UPLOAD_PHOTO_MAX_BYTES", 2 * 1024 * 1024)
+UPLOAD_MATERIAL_MAX_BYTES = env_int("UPLOAD_MATERIAL_MAX_BYTES", 10 * 1024 * 1024)
+UPLOAD_PHOTO_EXTENSIONS = env_list("UPLOAD_PHOTO_EXTENSIONS", "jpg,jpeg,png")
+UPLOAD_MATERIAL_EXTENSIONS = env_list(
+    "UPLOAD_MATERIAL_EXTENSIONS", "pdf,jpg,jpeg,png,doc,docx,xls,xlsx,zip"
+)

@@ -142,6 +142,26 @@ def require_unit(user) -> UnitAccount:
     return unit
 
 
+def certificates_for(user):
+    """后台证书查询的数据范围（登录后按角色收敛）。
+
+    - 机构：只看本单位持证人员（证书登记单位是本机构，或该人报名过本机构）；
+    - 地市协会 / 协会审核 / 省协会：看全量（地市本期不做 area_code 过滤）；
+    - 未登录：空集（页面本身还有 `login_required` 兜底）。
+    """
+    queryset = Certificate.objects.all()
+    role = role_for(user)
+    if role == "anonymous":
+        return queryset.none()
+    if role == "unit":
+        unit = require_unit(user)
+        sfzhm = PxbmRegistration.objects.filter(dwid=unit.dwid).values_list(
+            "sfzhm", flat=True
+        )
+        queryset = queryset.filter(Q(dwid=unit.dwid) | Q(sfzhm__in=sfzhm))
+    return queryset
+
+
 # ---------------------------------------------------------------------------
 # 身份证解析
 # ---------------------------------------------------------------------------
@@ -296,11 +316,45 @@ def update_application(application: Application, *, actor, data: dict, ip: str =
 # ---------------------------------------------------------------------------
 # 材料与照片
 # ---------------------------------------------------------------------------
+PHOTO_SIGNATURES = ((b"\xff\xd8", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
+
+
+def check_photo_upload(content: bytes) -> str:
+    """照片的字节级校验：非空、限大小、只收 JPG/PNG（不看扩展名，看文件头）。"""
+    if not content:
+        raise ValidationError("照片内容为空")
+    if len(content) > settings.UPLOAD_PHOTO_MAX_BYTES:
+        raise ValidationError(
+            f"照片不能超过 {settings.UPLOAD_PHOTO_MAX_BYTES // (1024 * 1024)} MB"
+        )
+    for signature, mime in PHOTO_SIGNATURES:
+        if content.startswith(signature):
+            return mime
+    raise ValidationError("照片只支持 JPG 或 PNG 格式")
+
+
+def check_material_upload(content: bytes, filename: str) -> None:
+    """材料/Excel 的字节级校验：非空、限大小、扩展名白名单（表单层已先校验一次）。"""
+    import os
+
+    if not content:
+        raise ValidationError("材料内容为空")
+    if len(content) > settings.UPLOAD_MATERIAL_MAX_BYTES:
+        raise ValidationError(
+            f"材料不能超过 {settings.UPLOAD_MATERIAL_MAX_BYTES // (1024 * 1024)} MB"
+        )
+    suffix = os.path.splitext(filename or "")[1].lstrip(".").lower()
+    allowed = {item.lower().lstrip(".") for item in settings.UPLOAD_MATERIAL_EXTENSIONS}
+    if suffix not in allowed:
+        raise ValidationError(f"材料不支持 .{suffix or '（无扩展名）'} 格式")
+
+
 @transaction.atomic
 def save_photo(application: Application, *, actor, content: bytes, filename: str, ip: str = "") -> PxbmPhoto:
     """报名照片写老表 `pxbm_photo`（主键为人员 u_id，一人一张）。"""
     if application.state not in EDITABLE_STATES:
         raise ValidationError("报名已提交，不能更换照片")
+    check_photo_upload(content)
     pxbm = application.pxbm
     if not pxbm.u_id:
         pxbm.u_id = new_id()
@@ -344,8 +398,8 @@ def add_material(application: Application, *, actor, kind: str, upload, note: st
     if application.state not in EDITABLE_STATES:
         raise ValidationError("报名已提交，不能再补材料")
     content = upload.read()
-    if not content:
-        raise ValidationError("材料内容为空")
+    filename = getattr(upload, "name", "") or "material"
+    check_material_upload(content, filename)
     digest = hashlib.sha256(content).hexdigest()
     rel = Path("enroll_materials") / digest[:2] / digest
     target = Path(settings.MEDIA_ROOT) / rel
@@ -356,7 +410,7 @@ def add_material(application: Application, *, actor, kind: str, upload, note: st
     material = Material.objects.create(
         application=application,
         kind=kind,
-        file_name=(upload.name or "material")[:255],
+        file_name=filename[:255],
         mime=getattr(upload, "content_type", "") or "",
         byte_size=len(content),
         sha256=digest,
@@ -957,8 +1011,8 @@ def add_promise_material(
     if promise.state not in PROMISE_EDITABLE_STATES:
         raise ValidationError("承诺申请已提交，不能再补材料")
     content = upload.read()
-    if not content:
-        raise ValidationError("材料内容为空")
+    filename = getattr(upload, "name", "") or "material"
+    check_material_upload(content, filename)
     digest = hashlib.sha256(content).hexdigest()
     rel = Path("promise_materials") / digest[:2] / digest
     target = Path(settings.MEDIA_ROOT) / rel
@@ -968,7 +1022,7 @@ def add_promise_material(
 
     material = PromiseMaterial.objects.create(
         promise=promise,
-        file_name=(getattr(upload, "name", "") or "material")[:255],
+        file_name=filename[:255],
         mime=getattr(upload, "content_type", "") or "",
         byte_size=len(content),
         sha256=digest,
@@ -1286,9 +1340,23 @@ def _bump_code(code: str) -> str:
 
 
 def _initial_hgz_current() -> int:
-    """台账首次建立时的起点：配置基线，与库内已有最大编号取大。"""
+    """台账首次建立时的起点：配置基线，与库内**同号段**已有最大编号取大。
+
+    老证号不能当序列起点：上岗证号（`MAN.SGZ_BH`，6 位纯数字）与 2007–2017
+    旧合格证号（`HGZ_BH`，9 位纯数字）跟当代合格证不是同一号段，它们的第一段
+    数字可能远大于当代流水，拿来取大就会让新证号直接跳过几万号。
+    只认「合格证前缀 + 纯数字」的当代/上一版培训证编号，其余一律忽略。
+    """
     base = int(getattr(settings, "CERT_HGZ_INITIAL", 0) or 0)
-    for code in Certificate.objects.exclude(hgz_no="").values_list("hgz_no", flat=True):
+    prefix = getattr(settings, "CERT_HGZ_PREFIX", "浙质检")
+    same_series = re.compile(rf"^{re.escape(prefix)}\d+$")
+    codes = Certificate.objects.filter(hgz_no__startswith=prefix).values_list(
+        "hgz_no", flat=True
+    )
+    for code in codes:
+        match = same_series.match((code or "").strip())
+        if not match:
+            continue
         value = _first_number(code)
         if value is not None and value > base:
             base = value
@@ -1438,18 +1506,15 @@ def _pre_issue_one(
         },
     )
     if not created:
-        if subject.state != CertificateSubject.STATE_REVOKED:
-            return {
-                "certificate": cert,
-                "subject": subject,
-                "allocated": allocated,
-                "created": False,
-                "skipped": True,
-            }
-        # 撤销后重发：科目行复用，状态回到待发证
-        subject.state = CertificateSubject.STATE_PRE_ISSUED
-        subject.application = application or subject.application
-        subject.save(update_fields=["state", "application", "updated_at"])
+        # 预发证只推进「待发证」行：已发证、已撤证都原样保留。
+        # 撤证是终态，重跑公示不能把撤掉的科目再变回待发证。
+        return {
+            "certificate": cert,
+            "subject": subject,
+            "allocated": allocated,
+            "created": False,
+            "skipped": True,
+        }
 
     if not allocated:
         # 增科：沿用原编号，必须留一条变更记录给扫码页
@@ -1605,6 +1670,23 @@ def renew_by_education(
     )
     if not subjects:
         raise ValidationError("该证书没有有效科目，不能换证")
+
+    # 幂等：当天已经用同一「继续教育专业 + 学分」换过、且科目都已发证，
+    # 说明是页面重复提交/刷新，直接返回，不叠加换证次数与变更记录。
+    last_change = (
+        cert.changes.filter(change_type=CertificateChange.TYPE_EDUCATION)
+        .order_by("-created_at")
+        .first()
+    )
+    duplicate = (
+        last_change is not None
+        and timezone.localdate(last_change.created_at) == timezone.localdate()
+        and (last_change.edu_major or "") == (edu_major or "").strip()
+        and (last_change.credit or "") == (credit or "").strip()
+        and all(subject.state == CertificateSubject.STATE_ISSUED for subject in subjects)
+    )
+    if duplicate:
+        return cert
 
     now = timezone.now()
     for subject in subjects:
@@ -2402,9 +2484,14 @@ def record_cert_change(
     )
 
 
-def cert_change_rows(sfzhm: str = "", *, limit: int = 500):
-    """按身份证取变更记录：命中时按变更日期升序；未填身份证看最近 200 条。"""
+def cert_change_rows(sfzhm: str = "", *, limit: int = 500, certificates=None):
+    """按身份证取变更记录：命中时按变更日期升序；未填身份证看最近 200 条。
+
+    `certificates` 传入可见范围（机构侧按本单位收敛），在切片前收窄。
+    """
     queryset = CertificateChange.objects.select_related("certificate")
+    if certificates is not None:
+        queryset = queryset.filter(certificate__in=certificates)
     value = (sfzhm or "").strip().upper()
     if value:
         return queryset.filter(sfzhm=value).order_by("change_date", "created_at")
@@ -2422,6 +2509,10 @@ def import_cert_changes(payload: bytes, *, actor, ip: str = "") -> dict:
 
     if not payload:
         raise ValidationError("请选择要导入的 Excel 文件（.xlsx）")
+    if len(payload) > settings.UPLOAD_MATERIAL_MAX_BYTES:
+        raise ValidationError(
+            f"Excel 文件不能超过 {settings.UPLOAD_MATERIAL_MAX_BYTES // (1024 * 1024)} MB"
+        )
     try:
         book = load_workbook(BytesIO(payload), read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 - 统一成用户可读文案
@@ -2876,21 +2967,43 @@ def _current_subject(
 ) -> tuple[CertificateSubject, bool]:
     """生成/复用一条**换证**科目行（无 A/B 类别），并把来源链路补上。
 
-    同名科目若已有新培训发证行（A/B），直接复用那一行、保留它的类别，不再建重复行；
-    「检测」后缀写法按容错比对（早期换证遗留）。
+    同名科目若已有当代行（A/B 新证行或早前换证行），直接复用那一行、保留它的类别，
+    不再建重复行；「检测」后缀写法按容错比对（早期换证遗留）。
+
+    已撤证的行**不复活**：撤证是终态，换证不能把它拉回「已发证」。
+    A/B 两行都在时按「已发证且未撤证」判定，判不出唯一一行就报错，不猜。
     """
-    existing = [
+    rows = [
         row
         for row in CertificateSubject.objects.select_for_update().filter(
             certificate=cert, prev_cert_no=""
         )
         if legacy_major.same_major(row.kmm, name)
     ]
-    row = next(
-        (row for row in existing if row.kind == CertificateSubject.KIND_RENEW),
-        existing[0] if existing else None,
-    )
+    alive = [row for row in rows if row.state != CertificateSubject.STATE_REVOKED]
+    row = None
+    if alive:
+        # 换证行优先；没有换证行才看新培训发的 A/B 行
+        pool = [item for item in alive if item.kind == CertificateSubject.KIND_RENEW] or alive
+        if len(pool) > 1:
+            issued = [item for item in pool if item.state == CertificateSubject.STATE_ISSUED]
+            if len(issued) == 1:
+                pool = issued
+        if len(pool) == 1:
+            row = pool[0]
+        else:
+            detail = "、".join(
+                f"{item.display_name or item.kmm}（{item.get_state_display()}）" for item in pool
+            )
+            raise ValidationError(
+                f"科目「{name}」在证书上有多条当代科目行（{detail}），"
+                "判不出该落到哪一行，请先人工核对证书记录"
+            )
     if row is None:
+        if rows:
+            raise ValidationError(
+                f"科目「{name}」在证书上已撤证，换证不能恢复已撤科目；如需重发请走发证流程"
+            )
         row = CertificateSubject.objects.create(
             certificate=cert,
             km_code="",
@@ -2917,8 +3030,6 @@ def _current_subject(
     if batch is not None:
         row.converted_batch = batch
         fields.append("converted_batch")
-    row.save(update_fields=fields)
-    return row, False
     row.save(update_fields=fields)
     return row, False
 
@@ -3179,32 +3290,64 @@ def _refresh_edu_task(task: EduTask) -> EduTask:
     return task
 
 
+# 批量换证的批次大小：每处理这么多条就刷新一次任务进度，
+# 事务也按条提交，不把整批几百人锁在同一个长事务里。
+EDU_RENEW_CHUNK = 50
+
+
+def _edu_item_converted(item: EduTaskItem) -> bool:
+    """该明细的目标专业是否已经换过证（重试时据此跳过换证，只补 PDF）。"""
+    enrollment = (
+        EduEnrollment.objects.select_related("subject")
+        .filter(pk=item.enrollment_id)
+        .first()
+    )
+    if enrollment is None or not enrollment.subject_id or not enrollment.target_major:
+        return False
+    return any(
+        legacy_major.same_major(row.kmm, enrollment.target_major)
+        for row in enrollment.subject.derived_subjects.all()
+    )
+
+
 def _process_edu_item(item: EduTaskItem, *, task: EduTask, actor, ip: str = "") -> None:
-    """单条科目明细：科目换证 + 重出 PDF 放在一个事务里，失败整体回滚可重试。"""
+    """单条科目明细：先换证（独立短事务），再重出 PDF（不占事务）。
+
+    PDF 要起 soffice、上传要等对象存储，耗时可到几十秒；放在换证事务里会让整批
+    在数据库侧长时间持锁，且上传成功而事务回滚时文件已经落地、库却没改。
+    所以换证先提交，再渲染上传：PDF 失败只记失败明细，重试时跳过已换过的科目。
+    """
     item.attempts += 1
     try:
-        with transaction.atomic():
-            enrollment = EduEnrollment.objects.select_related("certificate").get(
-                pk=item.enrollment_id
-            )
-            convert_edu_subject(enrollment, actor=actor, ip=ip)
-            cert = Certificate.objects.get(pk=item.certificate_id)
-            pdf = cert_pdf.render_certificate_pdf(cert)
-            storage = cert_storage.get_storage()
-            storage.put(cert_storage.pdf_key(cert.sfzhm), pdf)
+        if not _edu_item_converted(item):
+            with transaction.atomic():
+                enrollment = EduEnrollment.objects.select_related("certificate").get(
+                    pk=item.enrollment_id
+                )
+                convert_edu_subject(enrollment, actor=actor, ip=ip)
     except ValidationError as exc:
         item.state = EduTaskItem.STATE_FAILED
         item.error = "；".join(exc.messages)[:200]
         item.save(update_fields=["state", "attempts", "error"])
         return
-    except cert_pdf.CertificateError as exc:
-        item.state = EduTaskItem.STATE_FAILED
-        item.error = str(exc)[:200]
-        item.save(update_fields=["state", "attempts", "error"])
-        return
     except Exception as exc:  # noqa: BLE001 - 明细失败要落原因，不能中断整批
         item.state = EduTaskItem.STATE_FAILED
         item.error = f"换证异常：{exc.__class__.__name__}"[:200]
+        item.save(update_fields=["state", "attempts", "error"])
+        return
+
+    try:
+        cert = Certificate.objects.get(pk=item.certificate_id)
+        pdf = cert_pdf.render_certificate_pdf(cert)
+        cert_storage.get_storage().put(cert_storage.pdf_key(cert.sfzhm), pdf)
+    except cert_pdf.CertificateError as exc:
+        item.state = EduTaskItem.STATE_FAILED
+        item.error = f"换证已落库，证书 PDF 未重出：{exc}"[:200]
+        item.save(update_fields=["state", "attempts", "error"])
+        return
+    except Exception as exc:  # noqa: BLE001 - 同上，落原因后可重试
+        item.state = EduTaskItem.STATE_FAILED
+        item.error = f"换证已落库，证书 PDF 上传失败：{exc.__class__.__name__}"[:200]
         item.save(update_fields=["state", "attempts", "error"])
         return
 
@@ -3219,21 +3362,27 @@ def _process_edu_item(item: EduTaskItem, *, task: EduTask, actor, ip: str = "") 
 
 
 def _run_edu_items(task: EduTask, *, actor, ip: str = "") -> None:
-    items = list(
-        task.items.select_related("enrollment", "certificate")
-        .filter(state=EduTaskItem.STATE_PENDING)
-        .order_by("xm")
+    """按 `EDU_RENEW_CHUNK` 分批跑待处理明细，每批结束刷新一次任务进度。"""
+    item_ids = list(
+        task.items.filter(state=EduTaskItem.STATE_PENDING).values_list("id", flat=True)
     )
-    for item in items:
-        _process_edu_item(item, task=task, actor=actor, ip=ip)
+    for start in range(0, len(item_ids), EDU_RENEW_CHUNK):
+        chunk = item_ids[start : start + EDU_RENEW_CHUNK]
+        for item in (
+            task.items.select_related("enrollment", "certificate")
+            .filter(id__in=chunk)
+            .order_by("xm")
+        ):
+            _process_edu_item(item, task=task, actor=actor, ip=ip)
+        _refresh_edu_task(task)
     _refresh_edu_task(task)
 
 
-@transaction.atomic
 def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
     """一键批量换证：本批「结果=完成」且尚未转换的**科目**逐条换证并重出 PDF。
 
     未完成 / 缺堂 / 违纪的科目不换，继续留在培训证侧，下次批次再报名。
+    不套整批事务：每条明细自己短事务提交，PDF 在提交后才渲染上传（见 `_process_edu_item`）。
     """
     if batch.state == EduBatch.STATE_DRAFT:
         raise ValidationError("批次还没开放报名，不能换证")
@@ -3302,7 +3451,6 @@ def run_edu_renewal(batch: EduBatch, *, actor, ip: str = "") -> EduTask:
     return task
 
 
-@transaction.atomic
 def retry_edu_task(task: EduTask, *, actor, ip: str = "") -> EduTask:
     """只重试失败明细：已成功的不会重复换证（报名行上的 renewed_at 拦住重跑）。"""
     if task.state not in (EduTask.STATE_PARTIAL, EduTask.STATE_FAILED):
