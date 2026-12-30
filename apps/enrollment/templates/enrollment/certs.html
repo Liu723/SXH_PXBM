@@ -1,170 +1,114 @@
 {% extends "enrollment/base.html" %}
-{% block title %}证书台账{% endblock %}
+{% block title %}查看培训证信息{% endblock %}
+{# 结构照抄老系统 xhpxz/pxzDispPxzInfo.jsp：地区/单位/姓名/身份证/证号 五项查询 + 9 列 + 实物显示 #}
 {% block content %}
-<div class="card">
-  <div class="page-head">
-    <div>
-      <h2>证书台账</h2>
-      <p class="page-sub">
-        编号口径：首次发证按台账「当前最大 +1」取合格证编号；本人已有证书再发新科目属「增科」，沿用原编号；
-        继续教育换证沿用原证书版本与编号。取号在数据库事务内锁台账行完成，换证与增科都不取号。
-      </p>
-    </div>
-    <div class="page-actions">
-      <a class="btn btn-ghost" href="{% url 'enrollment:cert-changes' %}">变更记录</a>
-      <a class="btn btn-ghost" href="{% url 'enrollment:edu-batches' %}">继续教育</a>
-    </div>
+<h1 class="title">查看培训证信息</h1>
+
+<form name="f" method="get" action="{% url 'enrollment:cert-list' %}">
+  <div class="searchbox">
+    <p class="fl">&nbsp;
+      地区：
+      <select class="text1" name="area_code_eq_" style="width:60px;">
+        <option value="">全部</option>
+        {% for item in areas %}
+        <option value="{{ item.area_code }}" {% if query.area_code_eq_ == item.area_code %}selected{% endif %}>{{ item.area_name }}</option>
+        {% endfor %}
+      </select>
+      &nbsp;单位：<input class="text1" name="dwm_like_" value="{{ query.dwm_like_ }}" style="width:300px;">
+      &nbsp;姓名：<input class="text1" name="xm_like_" value="{{ query.xm_like_ }}">
+      &nbsp;身份证号码：<input class="text1" name="sfzhm_eq_" value="{{ query.sfzhm_eq_ }}">
+      &nbsp;培训证号：<input class="text1" name="xh_ge_" value="{{ query.xh_ge_ }}" style="width:110px;">--<input class="text1" name="xh_le_" value="{{ query.xh_le_ }}" style="width:110px;">
+      <input type="submit" class="button1" value="查询">
+      {% if keyword or query.area_code_eq_ or query.dwm_like_ or query.xm_like_ or query.sfzhm_eq_ or query.xh_ge_ or query.xh_le_ %}
+      <a class="button1" href="{% url 'enrollment:cert-list' %}">清空</a>
+      {% endif %}
+    </p>
   </div>
-  <div class="stats" style="margin:14px 0 0">
-    <div class="stat"><div class="k">{% if role == "unit" %}本单位证书数{% else %}证书总数{% endif %}</div><div class="n">{{ total }}</div></div>
-    <div class="stat{% if pending_count %} is-warn{% endif %}"><div class="k">待发证科目</div><div class="n">{{ pending_count }}</div></div>
-  </div>
-  {% if role == "unit" %}
-  <div class="notice">
-    机构账号只显示本单位持证人员（证书登记单位为本机构，或该人在本机构报过名）；
-    发证、换证、撤证等动作只对协会侧开放。
-  </div>
-  {% endif %}
+</form>
+
+<div class="listtable">
+  <table width="100%" align="center" cellspacing="0" border="0" cellpadding="0">
+    <tr>
+      <th>地区</th>
+      <th>单位<br>联系方式</th>
+      <th>姓名<br>(证书二维码)</th>
+      <th>性别</th>
+      <th>身份证号码<br>上岗证证号</th>
+      <th>培训证号<br>发证日期</th>
+      <th>生成时间</th>
+      <th>证上其它信息</th>
+      <th>实物显示</th>
+    </tr>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.practice_area_name|default:row.area_name|default:"" }}</td>
+      <td>{{ row.practice_unit_name|default:row.dwm|default:"" }}</td>
+      <td>
+        {{ row.xm }}<a href="{% url 'enrollment:cert-verify' row.hgz_no %}">二维码查验</a>
+      </td>
+      <td>{{ row.xb_display|default:"" }}</td>
+      <td>{{ row.sfzhm }}<br>{{ row.cert_no|default:"" }}</td>
+      <td>{{ row.hgz_no }}<br>{{ row.first_issued_at|date:"Y-m-d"|default:"" }}</td>
+      <td>{{ row.created_at|date:"Y-m-d H:i" }}</td>
+      <td>
+        <a href="{% url 'enrollment:cert-detail' row.hgz_no %}">科目区域</a><br>
+        <a href="{% url 'enrollment:cert-changes' %}?sfzhm={{ row.sfzhm }}">变更区域</a><br>
+        <a href="{% url 'enrollment:edu-batches' %}">继续教育区域</a>
+      </td>
+      <td><a href="{% url 'enrollment:cert-detail' row.hgz_no %}">查看</a></td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="9" class="c8">没有符合条件的培训证信息</td></tr>
+    {% endfor %}
+    {% include "enrollment/_pager.html" with pg=pg colspan=9 %}
+  </table>
+</div>
+
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、培训证号按照：地区+单位+姓名生成；</p>
+  <p>2、{% if role == "unit" %}机构账号只显示本单位持证人员；发证、换证、撤证等动作只对协会侧开放。{% else %}证书共 {{ total }} 张，其中待发证科目 {{ pending_count }} 个；发证动作只对省/市协会侧开放。{% endif %}</p>
 </div>
 
 {% if can_operate %}
-<div class="card">
-  <h2>公示后预发证</h2>
-  <form class="toolbar" method="post" action="{% url 'enrollment:cert-pre-issue' %}" style="margin-bottom:0">
-    {% csrf_token %}
-    <div class="field" style="min-width:340px">
-      <label>已公示名单（公示确认后可预发证）</label>
-      <select name="publicity_id" required>
+<div class="formtable">
+  <div class="toolbar">
+    <form method="post" action="{% url 'enrollment:cert-pre-issue' %}" style="display:inline">
+      {% csrf_token %}
+      已公示名单（公示确认后可预发证）：
+      <select name="publicity_id" class="text1">
         {% for item in publicities %}
         <option value="{{ item.id }}">{{ item.batch_no }}｜{{ item.kmm }}{{ item.category }}｜{{ item.person_count }} 人</option>
         {% empty %}
         <option value="">没有已公示的名单</option>
         {% endfor %}
       </select>
-    </div>
-    <button class="btn btn-primary" type="submit">按公示名单预发证</button>
-  </form>
-  <div class="notice">
-    预发证只把科目行置「待发证」并写好变更记录；真正发放走下面的「一键发证」，
-    或由人按身份证触发 <code>GET /api/v1/association/gen_single_certificate?id_no=…</code>。
-  </div>
-</div>
-
-<div class="card">
-  <h2>一键发证</h2>
-  <div class="row-actions">
-    <form method="post" action="{% url 'enrollment:cert-issue' %}">
-      {% csrf_token %}
-      <button class="btn btn-primary" type="submit">发放全部待发证科目</button>
+      <button class="button1" type="submit">按公示名单预发证</button>
     </form>
-    <form class="toolbar" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:0">
+    <form method="post" action="{% url 'enrollment:cert-issue' %}" style="display:inline">
       {% csrf_token %}
-      <div class="field" style="min-width:280px">
-        <label>按公示名单发放</label>
-        <select name="publicity_id">
-          {% for item in publicities %}
-          <option value="{{ item.id }}">{{ item.batch_no }}｜{{ item.kmm }}{{ item.category }}</option>
-          {% empty %}
-          <option value="">没有已公示的名单</option>
-          {% endfor %}
-        </select>
-      </div>
-      <button class="btn btn-ghost" type="submit">发放该名单</button>
+      <button class="button1" type="submit">发放全部待发证科目</button>
     </form>
-  </div>
-</div>
-
-<div class="card">
-  <h2>继续教育换证 <span class="muted">（人工按身份证触发）</span></h2>
-  <form class="toolbar" method="post" action="{% url 'enrollment:cert-renew' %}" style="margin-bottom:0">
-    {% csrf_token %}
-    <div class="field" style="min-width:260px">
-      <label>身份证号<span class="req">*</span></label>
-      <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
-    </div>
-    <div class="field" style="min-width:220px">
-      <label>继续教育专业</label>
-      <select name="edu_major">
+    <form method="post" action="{% url 'enrollment:cert-renew' %}" style="display:inline">
+      {% csrf_token %}
+      继续教育换证 身份证号：<input name="id_no" maxlength="18" class="text1" placeholder="18 位身份证号">
+      专业：
+      <select name="edu_major" class="text1">
         <option value="">（不填）</option>
         {% for name, label in edu_majors %}
         <option value="{{ name }}">{{ label }}</option>
         {% endfor %}
       </select>
-    </div>
-    <button class="btn btn-primary" type="submit">换证（沿用原编号）</button>
-  </form>
-</div>
-
-<div class="card">
-  <h2>按身份证重出证书 <span class="muted">（原对外手工接口，页面直接可用）</span></h2>
-  <form class="toolbar" method="post" action="{% url 'enrollment:cert-regenerate' %}" style="margin-bottom:0">
-    {% csrf_token %}
-    <div class="field" style="min-width:260px">
-      <label>身份证号<span class="req">*</span></label>
-      <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
-    </div>
-    <button class="btn btn-primary" type="submit">重出证书 PDF</button>
-  </form>
-  <div class="notice">
-    与对外接口 <code>GET /api/v1/association/gen_single_certificate?id_no=…</code> 走同一段服务：
-    有「待发证」科目先发证，再按剩余有效科目重出 PDF；已无有效科目则删掉 PDF 返回「撤证成功」。
-    对外的 GET 契约不变，这里只多记一条操作人。
+      <button class="button1" type="submit">换证（沿用原编号）</button>
+    </form>
+    <form method="post" action="{% url 'enrollment:cert-regenerate' %}" style="display:inline">
+      {% csrf_token %}
+      按身份证重出证书：<input name="id_no" maxlength="18" class="text1" placeholder="18 位身份证号">
+      <button class="button3" type="submit">重出证书 PDF</button>
+    </form>
+    <a class="button3" href="{% url 'enrollment:cert-changes' %}">变更记录</a>
+    <a class="button3" href="{% url 'enrollment:edu-batches' %}">继续教育</a>
   </div>
 </div>
 {% endif %}
-
-<div class="card">
-  <h2>证书列表</h2>
-  <form class="toolbar" method="get" action="{% url 'enrollment:cert-list' %}">
-    <div class="field" style="min-width:300px">
-      <label>按姓名 / 身份证 / 合格证编号搜索</label>
-      <input name="q" value="{{ keyword }}" maxlength="64" placeholder="例：张三 或 浙质检031424">
-    </div>
-    <button class="btn btn-ghost" type="submit">搜索</button>
-    {% if keyword %}<a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">清空</a>{% endif %}
-  </form>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>合格证编号</th><th>姓名</th><th>身份证号</th><th>主体机构</th><th>从业机构（地区）</th><th>科目</th><th>证书状态</th><th>换证次数</th><th>首次发证</th><th>操作</th></tr></thead>
-      <tbody>
-        {% for row in rows %}
-        <tr>
-          <td>{{ row.hgz_no }}</td>
-          <td>{{ row.xm }}</td>
-          <td>{{ row.sfzhm }}</td>
-          <td>{{ row.dwm|default:"—" }}</td>
-          <td>{{ row.practice_unit_name|default:row.dwm|default:"—" }}{% if row.practice_area_name %}（{{ row.practice_area_name }}）{% elif row.area_name %}（{{ row.area_name }}）{% endif %}</td>
-          <td>
-            {% for subject in row.subjects.all %}
-              <span class="badge badge-{{ subject.state }}">{{ subject.kmm }}{{ subject.category }}</span>
-            {% empty %}
-              <span class="muted">—</span>
-            {% endfor %}
-          </td>
-          <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
-          <td>{{ row.renew_count }}</td>
-          <td>{{ row.first_issued_at|date:"Y-m-d"|default:"—" }}</td>
-          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-detail' row.hgz_no %}">查看</a></td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="9">
-            <div class="empty-inline">
-              <strong>还没有证书</strong>
-              <p>{% if keyword %}没有匹配「{{ keyword }}」的证书，换个姓名 / 身份证 / 合格证编号再试。{% else %}先完成公示确认，再点「按公示名单预发证」，最后「一键发证」。{% endif %}</p>
-              <div class="page-actions">
-                {% if keyword %}
-                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-list' %}">清空搜索</a>
-                {% else %}
-                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:publicity-list' %}">去公示管理</a>
-                {% endif %}
-              </div>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
 {% endblock %}

@@ -1,94 +1,95 @@
 {% extends "enrollment/base.html" %}
-{% block title %}{% if mode == "create" %}新建报名{% else %}修改报名{% endif %}{% endblock %}
+{% block title %}{% if mode == "create" %}添加人员{% else %}修改报名{% endif %}{% endblock %}
+{# 结构照抄老系统 jcdwpx/addU2.jsp：th 130px、字段顺序、红字提示、提 交/关 闭、温馨提示 #}
 {% block content %}
-<h1 class="title">{% if mode == "create" %}新建报名{% else %}修改报名{% endif %}</h1>
+<h1 class="title">{% if mode == "create" %}添加人员{% else %}修改报名{% endif %}</h1>
 <form method="post">
   {% csrf_token %}
   <div class="formtable">
-    <table border="0" cellspacing="1" cellpadding="0">
+    <table width="100%" cellspacing="1" cellpadding="0" border="0">
       <tbody>
         {% if mode == "create" %}
         <tr>
           <th style="width:130px;">报名批次：</th>
           <td>
-            <select class="text1" name="batch_id" id="batch_id" style="width:360px;">
+            <select class="text1" name="batch_id" id="batch_id" style="width:82%;">
               {% for batch in batches %}
               <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>
-                {{ batch.yyyy }} 年第 {{ batch.djc }} 次 · {{ batch.t1|date:"Y-m-d" }} ~ {{ batch.t2|date:"Y-m-d" }}
+                {{ batch.yyyy }} 年度 第 {{ batch.djc }} 次 · {{ batch.t1|date:"Y-m-d" }} ~ {{ batch.t2|date:"Y-m-d" }}
               </option>
               {% endfor %}
             </select>
-            <span class="muted">单位：{{ unit.dwm }}｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}</span>
           </td>
         </tr>
         {% endif %}
         <tr>
-          <th>姓名：</th>
+          <th style="width:130px;">姓名：</th>
           <td>
+            <div class="r">姓名之间不要输入空格，如果输入了空格系统会压缩掉的</div>
             {{ form.xm }}
-            {% if form.xm.errors %}<span class="red">{{ form.xm.errors|join:"；" }}</span>{% endif %}
+            {% if form.xm.errors %}<span class="r">{{ form.xm.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>性别：</th>
+          <th style="width:130px;">性别：</th>
           <td>
             {{ form.xb }}
-            {% if form.xb.errors %}<span class="red">{{ form.xb.errors|join:"；" }}</span>{% endif %}
+            {% if form.xb.errors %}<span class="r">{{ form.xb.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>身份证号：</th>
+          <th style="width:130px;">身份证号码：</th>
           <td>
-            {{ form.sfzhm }}<span class="muted">（18 位，性别与出生日期需与号码一致）</span>
-            {% if form.sfzhm.errors %}<span class="red">{{ form.sfzhm.errors|join:"；" }}</span>{% endif %}
+            {{ form.sfzhm }}(必须为18位)
+            {% if form.sfzhm.errors %}<span class="r">{{ form.sfzhm.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>学历：</th>
+          <th style="width:130px;">学历：</th>
           <td>
             {{ form.xl }}
-            {% if form.xl.errors %}<span class="red">{{ form.xl.errors|join:"；" }}</span>{% endif %}
+            {% if form.xl.errors %}<span class="r">{{ form.xl.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>职称：</th>
+          <th style="width:130px;">职称：</th>
           <td>
             {{ form.zc }}
-            {% if form.zc.errors %}<span class="red">{{ form.zc.errors|join:"；" }}</span>{% endif %}
+            {% if form.zc.errors %}<span class="r">{{ form.zc.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>专业：</th>
+          <th style="width:130px;">专业：</th>
           <td>
             {{ form.zy }}
-            {% if form.zy.errors %}<span class="red">{{ form.zy.errors|join:"；" }}</span>{% endif %}
+            {% if form.zy.errors %}<span class="r">{{ form.zy.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>报考科目：</th>
+          <th style="width:130px;">报考科目：</th>
           <td>
-            {{ form.km_code }}<span class="muted">（取自科目主数据；历史报名的自由文本作为「历史科目」保留）</span>
-            {% if form.km_code.errors %}<span class="red">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
+            {{ form.km_code }}
+            {% if form.km_code.errors %}<span class="r">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>是否住宿：</th>
+          <th style="width:130px;">是否住宿：</th>
           <td>
             {{ form.is_zs }}
-            {% if form.is_zs.errors %}<span class="red">{{ form.is_zs.errors|join:"；" }}</span>{% endif %}
+            {% if form.is_zs.errors %}<span class="r">{{ form.is_zs.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>
-          <th>备注：</th>
+          <th style="width:130px;">备注：</th>
           <td>
             {{ form.bz }}
-            {% if form.bz.errors %}<span class="red">{{ form.bz.errors|join:"；" }}</span>{% endif %}
+            {% if form.bz.errors %}<span class="r">{{ form.bz.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         {% if form.non_field_errors %}
         <tr>
-          <th>提　示：</th>
-          <td class="red">{{ form.non_field_errors|join:"；" }}</td>
+          <th style="width:130px;">提　示：</th>
+          <td class="r">{{ form.non_field_errors|join:"；" }}</td>
         </tr>
         {% endif %}
       </tbody>
@@ -98,11 +99,13 @@
       <a class="btn" href="{% if application %}{% url 'enrollment:detail' application.id %}{% else %}{% url 'enrollment:my-list' %}{% endif %}">关 闭</a>
     </div>
   </div>
+
   <div class="tisbox">
     <p class="tit">温馨提示：</p>
-    <p>1、保存后为「草稿」状态，需要在详情页上传报名照片并提交审核；</p>
-    <p>2、同一个「批次 + 科目 + 身份证」只能报名一次；</p>
-    <p>3、单位与地区取账号绑定，不在此处修改。</p>
+    <p>1、如果人员库中没有本单位要培训报名的人员，机构可以自行添加人员，不用审批；</p>
+    <p>2、单位添加人员条件：人员库中不存在此人，判断是否存在某人是以其身份证号码为准的；</p>
+    <p>3、保存后为「草稿」状态，照片在报名详情页上传，照片经省协会核定后才生效；</p>
+    <p>4、同一个「批次 + 科目 + 身份证」只能报名一次。</p>
   </div>
 </form>
 {% endblock %}

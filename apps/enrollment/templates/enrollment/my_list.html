@@ -1,58 +1,100 @@
 {% extends "enrollment/base.html" %}
-{% block title %}我的报名{% endblock %}
+{% block title %}管理培训报名数据{% endblock %}
+{# 结构照抄老系统 jcdwpx/pxbmData2.jsp（人员级列表）+ pxbmData.jsp（年度/第几次筛选） #}
 {% block content %}
-<div class="card">
-  <div class="page-head">
-    <div>
-      <h2>我的报名</h2>
-      <p class="page-sub">
-        {{ unit.dwm }}（{{ unit.dwid }}）｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}
-      </p>
-    </div>
-    <div class="page-actions">
-      <a class="btn btn-primary" href="{% url 'enrollment:create' %}">新建报名</a>
-    </div>
+<h1 class="title">管理培训报名数据<br>( {{ unit.dwm }} . {{ unit.area_name|default:unit.area_code|default:"—" }} )</h1>
+
+<form name="f" method="get" action="{% url 'enrollment:my-list' %}">
+  <div class="searchbox">
+    <p class="fl">&nbsp;
+      年度：
+      <select class="text1" name="yyyy_eq_">
+        <option value="">全部</option>
+        {% for item in years %}
+        <option value="{{ item }}" {% if query.yyyy_eq_ == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+      &nbsp;第几次：
+      <select class="text1" name="djc_eq_">
+        <option value="">全部</option>
+        {% for item in djcs %}
+        <option value="{{ item }}" {% if query.djc_eq_ == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+      &nbsp;
+      状态：
+      <select class="text1" name="state_eq_">
+        <option value="">全部</option>
+        {% for code, label in states %}
+        <option value="{{ code }}" {% if query.state_eq_ == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      &nbsp;
+      科目：
+      <select class="text1" name="km_code_eq_">
+        <option value="">全部</option>
+        {% for item in kms %}
+        <option value="{{ item.code }}" {% if query.km_code_eq_ == item.code %}selected{% endif %}>({{ item.code }}){{ item.name }}</option>
+        {% endfor %}
+      </select>
+      &nbsp;
+      人员：<input class="text1" name="xm_like_" value="{{ query.xm_like_ }}">
+      身份证号码：<input class="text1" name="sfzhm_eq_" value="{{ query.sfzhm_eq_ }}">
+      <input type="submit" class="button1" value="查询">
+      <a class="button1" href="{% url 'enrollment:create' %}">新建报名</a>
+    </p>
   </div>
+</form>
+
+<div class="listtable">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0">
+    <tr>
+      <th>姓名</th>
+      <th>性别</th>
+      <th>身份证号码</th>
+      <th>培训证证号</th>
+      <th>科目</th>
+      <th>职称</th>
+      <th>是否<br>分班</th>
+      <th>是否<br>住宿</th>
+      <th>报名时间</th>
+      <th>状态</th>
+      <th>操作</th>
+    </tr>
+    {% for row in rows %}
+    <tr>
+      <td><a href="{% url 'enrollment:detail' row.id %}">{{ row.pxbm.xm }}</a></td>
+      <td>{{ row.pxbm.xb }}</td>
+      <td>{{ row.pxbm.sfzhm }}</td>
+      <td>{{ row.pxbm.pxzzh|default:"" }}</td>
+      <td>({{ row.pxbm.km_code }}){{ row.pxbm.kmm }}</td>
+      <td>{{ row.pxbm.zc|default:"" }}</td>
+      <td>{% if row.pxbm.class_id %}是{% else %}否{% endif %}</td>
+      <td>{% if row.pxbm.is_zs == "1" %}是{% else %}否{% endif %}</td>
+      <td>{{ row.pxbm.addt|date:"Y-m-d H:i" }}</td>
+      <td>{{ row.get_state_display }}</td>
+      <td>
+        {% if row.state != "approved" %}
+        <button type="submit" class="link" form="del-{{ row.id }}"
+          onclick="return confirm('您要删除该条培训报名数据，确认吗？');">删除报名</button>
+        {% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="11" class="c8">没有符合条件的报名数据</td></tr>
+    {% endfor %}
+    {% include "enrollment/_pager.html" with pg=pg colspan=11 %}
+  </table>
 </div>
 
-<div class="card">
-  <h2>报名记录 <span class="muted">共 {{ rows|length }} 条</span></h2>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>姓名</th><th>身份证</th><th>科目</th><th>批次</th><th>状态</th><th>培训阶段</th>
-          <th>退回次数</th><th>提交时间</th><th>操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in rows %}
-        <tr>
-          <td>{{ row.pxbm.xm }}</td>
-          <td>{{ row.pxbm.sfzhm }}</td>
-          <td>{{ row.pxbm.kmm }}<span class="muted">（{{ row.pxbm.km_code }}）</span></td>
-          <td>{{ row.pxbm.yyyy }}-{{ row.pxbm.djc }}</td>
-          <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
-          <td>{{ row.get_stage_display }}</td>
-          <td>{{ row.return_count }}</td>
-          <td>{{ row.submitted_at|date:"Y-m-d H:i"|default:"—" }}</td>
-          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:detail' row.id %}">查看</a></td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="9">
-            <div class="empty-inline">
-              <strong>还没有报名记录</strong>
-              <p>报名按「批次 + 科目」逐人填报，保存草稿 → 上传照片 → 提交审核。</p>
-              <div class="page-actions">
-                <a class="btn btn-primary btn-sm" href="{% url 'enrollment:create' %}">新建报名</a>
-              </div>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、在协会批准回复前，机构可以删除培训报名数据；</p>
 </div>
+
+{% for row in rows %}
+{% if row.state != "approved" %}
+<form id="del-{{ row.id }}" method="post" action="{% url 'enrollment:delete' row.id %}">{% csrf_token %}</form>
+{% endif %}
+{% endfor %}
 {% endblock %}

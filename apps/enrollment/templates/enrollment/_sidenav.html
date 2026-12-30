@@ -1,7 +1,7 @@
 <div class="mainLeft">
   <ul class="secMenu">
     {% for item in menu.items %}
-    <li{% if item.active %} class="cur"{% endif %}><a href="{{ item.url }}">{{ item.label }}</a></li>
+    <li{% if item.active %} class="cur"{% endif %}><a href="{{ item.url }}"{% if item.note %} title="{{ item.note }}"{% endif %}>{{ item.label }}{% if item.tag %}<span class="menu-tag">{{ item.tag }}</span>{% endif %}</a></li>
     {% endfor %}
   </ul>
 </div>

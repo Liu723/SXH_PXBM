@@ -1,76 +1,144 @@
 {% extends "enrollment/base.html" %}
-{% block title %}培训班级{% endblock %}
+{% block title %}创建培训班级{% endblock %}
+{# 结构照抄老系统 xhpx/createPxClass.jsp（列表）+ createPxClass2.jsp（建班表单） #}
 {% block content %}
-<div class="card">
-  <div class="page-head">
-    <div>
-      <h2>培训计划与编班</h2>
-      <p class="page-sub">班级落老表 <code>pxbm_class</code>（科目、期次、人数、时间、地点）；编班回填 <code>pxbm.class_id</code> 并重算班级人数。</p>
-    </div>
-    <div class="page-actions">
-      <a class="btn btn-ghost" href="{% url 'enrollment:exam-list' %}">考试计划</a>
-    </div>
+<h1 class="title">创建培训班级</h1>
+
+<form name="f" method="get" action="{% url 'enrollment:class-list' %}">
+  <div class="searchbox">
+    <p class="fl">&nbsp;
+      哪次的培训：
+      <select class="text1" name="mid_eq_">
+        <option value="">全部</option>
+        {% for batch in batches %}
+        <option value="{{ batch.id }}" {% if query.mid_eq_ == batch.id %}selected{% endif %}>{{ batch.yyyy }}年度 第{{ batch.djc }}次</option>
+        {% endfor %}
+      </select>
+      &nbsp;
+      科目：
+      <select class="text1" name="km_code_eq_">
+        <option value="">全部</option>
+        {% for item in kms %}
+        <option value="{{ item.code }}" {% if query.km_code_eq_ == item.code %}selected{% endif %}> ( {{ item.code }} ) {{ item.name }}</option>
+        {% endfor %}
+      </select>
+      <input type="submit" class="button1" value="查询">
+      <a class="button1" href="#createform" style="width:80px;">创建班级</a>
+    </p>
   </div>
+</form>
+
+<div class="listtable">
+  <table width="100%" align="center" cellspacing="0" border="0" cellpadding="0">
+    <tr>
+      <th>年度 . 次<br>班级名</th>
+      <th>培训时段<br>培训地点</th>
+      <th>科目<br>第几期</th>
+      <th>班级定义人数<br>班级实际人数</th>
+      <th>管理</th>
+    </tr>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.yyyy }}年度 . {{ row.kmm }} 第{{ row.djc }}次<br>{{ row.name }}</td>
+      <td>{{ row.t1|date:"Y-m-d" }} ～ {{ row.t2|date:"Y-m-d" }}<br>{{ row.pxdd|default:"" }}</td>
+      <td>{{ row.km_code }}.{{ row.kmm }}<br>第 {{ row.djq }} 期</td>
+      <td>{{ row.u_n|default:0 }}<br>{{ row.real_un }}<a href="{% url 'enrollment:class-detail' row.id %}">查看</a></td>
+      <td>
+        {% if row.real_un == 0 %}
+        <a href="{% url 'enrollment:class-detail' row.id %}">修改</a>
+        <button type="submit" class="link" form="delclass-{{ row.id }}"
+          onclick="return confirm('您要删除此班级，\n\n删除该班级时，针对该班级的通知也将会删除，通知的回复数据都将删除，有关回复的批准状态也将撤销，涉及到的报名人员状态回到刚报名的状态，\n\n现在删除吗？');">删除</button>
+        {% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5" class="c8">没有符合条件的班级</td></tr>
+    {% endfor %}
+    {% include "enrollment/_pager.html" with pg=pg colspan=5 %}
+  </table>
 </div>
 
-<div class="card">
-  <h2>新建培训班级</h2>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、每个班属于同一科目；同一科目有多个班；每个班级就是一期；</p>
+</div>
+
+<div class="formtable" id="createform">
   <form method="post">
     {% csrf_token %}
-    {% if form.non_field_errors %}<div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
-    <div class="grid2">
-      <div class="field">
-        <label>报名批次</label>
-        <select name="batch_id">
-          {% for batch in batches %}
-          <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>{{ batch.yyyy }} 年第 {{ batch.djc }} 次</option>
-          {% empty %}
-          <option value="">（还没有批次）</option>
-          {% endfor %}
-        </select>
-      </div>
-      {% for field in form %}
-      <div class="field">
-        <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}<span class="req">*</span>{% endif %}</label>
-        {{ field }}
-        {% if field.errors %}<span class="err">{{ field.errors|join:"；" }}</span>{% endif %}
-      </div>
-      {% endfor %}
-    </div>
-    <div class="row-actions" style="margin-top:8px">
-      <button class="btn btn-primary" type="submit">建班</button>
+    {% if form.non_field_errors %}<div class="r">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
+    <table width="100%" cellspacing="1" cellpadding="0" border="0">
+      <tbody>
+        <tr>
+          <th style="width:130px;">哪次的培训：</th>
+          <td>
+            <select class="text1" name="batch_id" style="width:82%;">
+              <option value="">请选择...</option>
+              {% for batch in batches %}
+              <option value="{{ batch.id }}" {% if batch.id == selected_batch %}selected{% endif %}>{{ batch.yyyy }}年度 第{{ batch.djc }}次</option>
+              {% endfor %}
+            </select>
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">科目：</th>
+          <td>
+            <select class="text1" name="km_code" style="width:82%;">
+              <option value="">请选择...</option>
+              {% for code, label in form.fields.km_code.choices %}
+              <option value="{{ code }}" {% if form.km_code.value == code %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            {% if form.km_code.errors %}<span class="r">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">班级人数：</th>
+          <td>按编班人数自动统计，不需填写</td>
+        </tr>
+        <tr>
+          <th style="width:130px;">第几期：</th>
+          <td>
+            <select class="text1" name="djq" style="width:82%;">
+              <option value="">请选择...</option>
+              {% for code, label in form.fields.djq.choices %}
+              <option value="{{ code }}" {% if form.djq.value == code %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            <span class="c8">（留空按科目自动顺延期次）</span>
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">培训时段：</th>
+          <td>
+            <input class="text1" type="datetime-local" name="t1" value="{{ form.t1.value|date:'Y-m-d\TH:i' }}" style="width:32%;">--
+            <input class="text1" type="datetime-local" name="t2" value="{{ form.t2.value|date:'Y-m-d\TH:i' }}" style="width:32%;">
+            {% if form.t1.errors or form.t2.errors %}<span class="r">{{ form.t1.errors|join:"；" }}{{ form.t2.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">培训地点：</th>
+          <td>
+            <input class="text1" type="text" name="pxdd" value="{{ form.pxdd.value|default:'' }}" style="width:82%;">
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="btnbox">
+      <input type="submit" class="btn tj" value="提 交">
+      <a class="btn" href="{% url 'enrollment:class-list' %}">关 闭</a>
     </div>
   </form>
 </div>
 
-<div class="card">
-  <h2>班级列表 <span class="muted">共 {{ rows|length }} 个</span></h2>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>班级名称</th><th>科目</th><th>期次</th><th>人数</th><th>培训时间</th><th>地点</th><th>操作</th></tr></thead>
-      <tbody>
-        {% for row in rows %}
-        <tr>
-          <td>{{ row.name }}</td>
-          <td>{{ row.kmm }}<span class="muted">（{{ row.km_code }}）</span></td>
-          <td>{{ row.djq }}</td>
-          <td>{{ row.u_n|default:0 }}</td>
-          <td>{{ row.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ row.t2|date:"Y-m-d H:i"|default:"—" }}</td>
-          <td>{{ row.pxdd|default:"—" }}</td>
-          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:class-detail' row.id %}">编班</a></td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="7">
-            <div class="empty-inline">
-              <strong>还没有培训班级</strong>
-              <p>先在上方按「批次 + 科目」建班，再把审核通过的人员编入班级。</p>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、必须先选择年度，否则系统无法计算出该年度允许培训报名的科目；</p>
 </div>
+
+{% for row in rows %}
+{% if row.real_un == 0 %}
+<form id="delclass-{{ row.id }}" method="post" action="{% url 'enrollment:class-delete' row.id %}">{% csrf_token %}</form>
+{% endif %}
+{% endfor %}
 {% endblock %}

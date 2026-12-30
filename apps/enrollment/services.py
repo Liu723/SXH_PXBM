@@ -374,6 +374,19 @@ def update_application(application: Application, *, actor, data: dict, ip: str =
     return application
 
 
+@transaction.atomic
+def delete_application(application: Application, *, actor, ip: str = "") -> None:
+    """删除报名（老 `pxbmData2` 的「删除报名」）：核定通过后不允许删。
+
+    报名单被删后主键不复存在，审计行留着也无法回指，故这里只删数据不写审计；
+    谁删的由调用方用 messages 告知操作人。
+    """
+    if application.state == Application.STATE_APPROVED:
+        raise ValidationError("协会已核定的报名不能删除")
+    # Application.pxbm 是 OneToOne(CASCADE)，删 pxbm 会带走报名单与材料/审核记录
+    application.pxbm.delete()
+
+
 # ---------------------------------------------------------------------------
 # 材料与照片
 # ---------------------------------------------------------------------------
@@ -725,6 +738,14 @@ def create_class(
 
 
 @transaction.atomic
+def delete_class(class_obj: PxbmClass, *, actor, ip: str = "") -> None:
+    """删除培训班级（老 `createPxClass.jsp` 的「删除」）：已有人则拒绝。"""
+    if Application.objects.filter(pxbm__class_id=class_obj.id).exists():
+        raise ValidationError("班级已编入人员，不能删除")
+    class_obj.delete()
+
+
+@transaction.atomic
 def assign_to_class(application: Application, *, class_obj: PxbmClass, actor, ip: str = "") -> Application:
     if application.state != Application.STATE_APPROVED:
         raise ValidationError("只有审核通过的报名可以编班")
@@ -835,6 +856,16 @@ def create_exam_plan(
         ip=ip,
     )
     return plan
+
+
+@transaction.atomic
+def delete_exam_plan(plan: ExamPlan, *, actor, ip: str = "") -> None:
+    """删除考试场次（老 `ksbmDjcGl.jsp` 的「删除」）：已有成绩则拒绝。"""
+    if KsglKscjPxz.objects.filter(kscc_id=plan.kscc_id).exists():
+        raise ValidationError("该场次已有成绩记录，不能删除")
+    kscc = plan.kscc
+    plan.delete()
+    kscc.delete()
 
 
 SCORE_RESULT_JG = {

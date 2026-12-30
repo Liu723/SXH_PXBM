@@ -9,6 +9,7 @@ urlpatterns = [
     path("review/", views.review_list, name="review-list"),
     path("review/<str:pk>/", views.review_detail, name="review-detail"),
     path("review/<str:pk>/decide/", views.review_decide, name="review-decide"),
+    path("review/<str:pk>/delete/", views.review_delete, name="review-delete"),
     path(
         "review/<str:pk>/materials/<str:mid>/decide/",
         views.review_material_decide,
@@ -20,9 +21,11 @@ urlpatterns = [
     path("classes/<str:pk>/", views.class_detail, name="class-detail"),
     path("classes/<str:pk>/assign/", views.class_assign, name="class-assign"),
     path("classes/<str:pk>/trained/", views.class_mark_trained, name="class-trained"),
+    path("classes/<str:pk>/delete/", views.class_delete, name="class-delete"),
     path("exams/", views.exam_list, name="exam-list"),
     path("exams/<str:pk>/", views.exam_detail, name="exam-detail"),
     path("exams/<str:pk>/score/", views.score_record, name="score-record"),
+    path("exams/<str:pk>/delete/", views.exam_plan_delete, name="exam-plan-delete"),
     # 实操承诺申请（M4 第三段）
     path("promises/review/", views.promise_review_list, name="promise-review-list"),
     path("promises/review/<str:pk>/decide/", views.promise_decide, name="promise-decide"),
@@ -82,8 +85,11 @@ urlpatterns = [
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),
+    # 老系统有、本期未实现的栏目占位页（step 取自老 JSP）
+    path("todo/<str:step>/", views.todo_page, name="todo"),
     path("<str:pk>/", views.application_detail, name="detail"),
     path("<str:pk>/edit/", views.application_edit, name="edit"),
+    path("<str:pk>/delete/", views.application_delete, name="delete"),
     path("<str:pk>/submit/", views.application_submit, name="submit"),
     path("<str:pk>/photo/", views.photo_upload, name="photo-upload"),
     path("<str:pk>/photo/file/", views.photo_file, name="photo-file"),

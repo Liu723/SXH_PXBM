@@ -59,6 +59,8 @@
     .mainNav li a { padding: 2px 10px; }
     .mainNav li a.cur, .mainNav li a:hover { color: #fff; background: #0a70bf;
       border-radius: 5px; text-decoration: none; }
+    /* 菜单标记：老系统没有标签，为标明「老注释/恢复/新增」只加一行小字 */
+    .menu-tag { font-size: 11px; margin-left: 4px; opacity: .75; }
 
     /* ================= 左菜单 ================= */
     .layout { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -95,6 +97,9 @@
     .listtable table td a.btn, .table-wrap table td a.btn { background: none; border: 0;
       color: #0a70bf; width: auto; height: auto; line-height: inherit; padding: 0 5px;
       font-size: 12px; text-shadow: none; }
+    /* 表格里的删除动作：老系统是蓝色文字链，不是按钮 */
+    .listtable table button.link, .table-wrap table button.link { background: none; border: 0;
+      color: #0a70bf; padding: 0 5px; font: inherit; cursor: pointer; }
     .listtable table tr:hover, .table-wrap table tr:hover { background: #e4f0f7; }
     .listtable table td .inp, .table-wrap table td .inp { width: 30px; height: 26px;
       border: #ccc 1px solid; margin: 0 5px; }
@@ -300,7 +305,7 @@
   <div class="mainNav">
     <ul>
       {% for group in menu.groups %}
-      <li><a class="{% if group.active %}cur{% endif %}" href="{{ group.url }}">{{ group.label }}</a></li>
+      <li><a class="{% if group.active %}cur{% endif %}" href="{{ group.url }}">{{ group.label }}{% if group.tag %}<span class="menu-tag">{{ group.tag }}</span>{% endif %}</a></li>
       {% endfor %}
     </ul>
   </div>

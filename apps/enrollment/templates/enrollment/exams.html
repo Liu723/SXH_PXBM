@@ -1,83 +1,124 @@
 {% extends "enrollment/base.html" %}
-{% block title %}考试计划{% endblock %}
+{% block title %}考试次数管理{% endblock %}
+{# 结构照抄老系统 xhks/ksbmDjcGl.jsp（列表）+ createDjc.jsp（创建表单） #}
 {% block content %}
-<div class="card">
-  <div class="page-head">
-    <div>
-      <h2>考试计划</h2>
-      <p class="page-sub">场次落老表 <code>ksgl_kscc</code>（考场编号按科目 001 起），计划人数与备注放 <code>enroll_exam_plan</code>。</p>
-    </div>
-    <div class="page-actions">
-      <a class="btn btn-ghost" href="{% url 'enrollment:class-list' %}">培训班级</a>
-    </div>
+<h1 class="title">考试年.次管理</h1>
+
+<form name="f" method="get" action="{% url 'enrollment:exam-list' %}">
+  <div class="searchbox">&nbsp;
+    年度：
+    <select class="text1" name="yyyy_eq_">
+      <option value="">全部</option>
+      {% for item in years %}
+      <option value="{{ item }}" {% if query.yyyy_eq_ == item %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+    &nbsp;&nbsp;
+    第几次：
+    <select class="text1" name="djc_eq_">
+      <option value="">全部</option>
+      {% for item in djcs %}
+      <option value="{{ item }}" {% if query.djc_eq_ == item %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+    <input class="button1" value="查询" type="submit">
+    &nbsp;&nbsp;
+    <a class="button1" href="#createform">创建</a>
   </div>
+</form>
+
+<div class="listtable">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0">
+    <tr>
+      <th>年.次</th>
+      <th>本次创建时间<br>报名时段</th>
+      <th>允许报名的科目</th>
+      <th>备注</th>
+      <th>报名状态</th>
+      <th>管理</th>
+    </tr>
+    {% for plan in rows %}
+    <tr>
+      <td>
+        {{ plan.kscc.yyyy }}.{{ plan.kscc.djc }}
+        {% if plan.class_obj %}<br><span class="c8">{{ plan.class_obj.kmm }} 第 {{ plan.class_obj.djq }} 期</span>{% endif %}
+      </td>
+      <td>{{ plan.kscc.addt|date:"Y-m-d H:i" }}<br>{{ plan.kscc.t1|date:"Y-m-d H:i" }} ～ {{ plan.kscc.t2|date:"Y-m-d H:i" }}</td>
+      <td>{{ plan.kscc.km_code|default:"" }}</td>
+      <td>{{ plan.note|default:"" }}</td>
+      <td>{{ plan.get_state_display }}</td>
+      <td>
+        <button type="submit" class="link" form="delexam-{{ plan.id }}"
+          onclick="return confirm('您要删除该考试报名次数，确认吗？');">删除</button>
+        <a href="{% url 'enrollment:exam-detail' plan.id %}">修改</a>
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="6" class="c8">没有符合条件的考试场次</td></tr>
+    {% endfor %}
+    {% include "enrollment/_pager.html" with pg=pg colspan=6 %}
+  </table>
 </div>
 
-<div class="card">
-  <h2>新建考试计划</h2>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、本列表是所有年度的考试报名次数数据，按照创建时间排序，新创建的排在前；<br>
+     2、开始任何一次考试报名时，请先创建考试报名的年.次；</p>
+</div>
+
+<div class="formtable" id="createform">
   <form method="post">
     {% csrf_token %}
-    {% if form.non_field_errors %}<div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
-    <div class="grid2">
-      <div class="field">
-        <label>培训班级<span class="req">*</span></label>
-        <select name="class_id" required>
-          {% for row in classes %}
-          <option value="{{ row.id }}">{{ row.name }}（{{ row.kmm }}，{{ row.u_n|default:0 }} 人）</option>
-          {% empty %}
-          <option value="">（先建培训班级）</option>
-          {% endfor %}
-        </select>
-      </div>
-      {% for field in form %}
-        {% if field.name != "class_id" %}
-        <div class="field">
-          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
-          {{ field }}
-          {% if field.errors %}<span class="err">{{ field.errors|join:"；" }}</span>{% endif %}
-        </div>
-        {% endif %}
-      {% endfor %}
-    </div>
-    <div class="row-actions" style="margin-top:8px">
-      <button class="btn btn-primary" type="submit">生成考试计划</button>
+    {% if form.non_field_errors %}<div class="r">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
+    <table width="100%" cellspacing="1" cellpadding="0" border="0">
+      <tbody>
+        <tr>
+          <th style="width:130px;">培训班级：</th>
+          <td colspan="7">
+            <select class="text1" name="class_id" style="width:82%;">
+              <option value="">请选择...</option>
+              {% for row in classes %}
+              <option value="{{ row.id }}">{{ row.yyyy }}年度 第{{ row.djc }}次 · {{ row.kmm }} 第{{ row.djq }}期（{{ row.u_n|default:0 }} 人）</option>
+              {% endfor %}
+            </select>
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">考试时段：</th>
+          <td colspan="7">
+            <input class="text1" type="datetime-local" name="t1" value="{{ form.t1.value|date:'Y-m-d\TH:i' }}">--
+            <input class="text1" type="datetime-local" name="t2" value="{{ form.t2.value|date:'Y-m-d\TH:i' }}">
+            {% if form.t1.errors or form.t2.errors %}<span class="r">{{ form.t1.errors|join:"；" }}{{ form.t2.errors|join:"；" }}</span>{% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th style="width:130px;">考试地点：</th>
+          <td colspan="7"><input class="text1" type="text" name="ksdd" value="{{ form.ksdd.value|default:'' }}" style="width:82%;"></td>
+        </tr>
+        <tr>
+          <th style="width:130px;">计划人数：</th>
+          <td colspan="7"><input class="text1" type="text" name="plan_size" value="{{ form.plan_size.value|default:'' }}" style="width:82%;"></td>
+        </tr>
+        <tr>
+          <th style="width:130px;">备注：</th>
+          <td colspan="7"><textarea name="note" rows="7" style="width:82%">{{ form.note.value|default:'' }}</textarea></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="btnbox">
+      <input type="submit" class="btn tj" value="提 交">
+      <a class="btn" href="{% url 'enrollment:exam-list' %}">关 闭</a>
     </div>
   </form>
 </div>
 
-<div class="card">
-  <h2>考试场次 <span class="muted">共 {{ rows|length }} 个</span></h2>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>批次</th><th>考场编号</th><th>科目</th><th>考试时间</th><th>地点</th><th>计划人数</th><th>场次人数</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>
-        {% for plan in rows %}
-        <tr>
-          <td>{{ plan.kscc.yyyy }}-{{ plan.kscc.djc }}</td>
-          <td>{{ plan.kscc.cc_bh }}</td>
-          <td>{{ plan.kscc.km_code }}</td>
-          <td>{{ plan.kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ plan.kscc.t2|date:"Y-m-d H:i"|default:"—" }}</td>
-          <td>{{ plan.kscc.ksdd|default:"—" }}</td>
-          <td>{{ plan.plan_size }}</td>
-          <td>{{ plan.kscc.un|default:0 }}</td>
-          <td>{{ plan.get_state_display }}</td>
-          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:exam-detail' plan.id %}">录成绩</a></td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="9">
-            <div class="empty-inline">
-              <strong>还没有考试计划</strong>
-              <p>先在「培训班级」建班并编入人员，再回来按班级生成考场。</p>
-              <div class="page-actions">
-                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:class-list' %}">去建培训班级</a>
-              </div>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、开始一次考试报名时，必须先创建年度和次数数据；<br>
+     2、考试报名每年度可能有多次；</p>
 </div>
+
+{% for plan in rows %}
+<form id="delexam-{{ plan.id }}" method="post" action="{% url 'enrollment:exam-plan-delete' plan.id %}">{% csrf_token %}</form>
+{% endfor %}
 {% endblock %}

@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cert_pdf, cert_storage, legacy_major, services
+from . import cert_pdf, cert_storage, legacy_major, menus, services
 from .forms import (
     ApplicationForm,
     ClassForm,
@@ -161,22 +161,125 @@ def _form_errors(form) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 列表页公用：老系统的「页：P/P 记录数：N + 首页/前页/后页/末页 + 转到」分页
+# ---------------------------------------------------------------------------
+PAGE_SIZE = 20
+
+
+def _paginate(request, queryset, size: int = PAGE_SIZE) -> dict:
+    """把 queryset 切成老式分页上下文（模板 `_pager.html` 直接吃）。"""
+    extra = request.GET.copy()
+    extra.pop("page", None)
+    encoded = extra.urlencode()
+    total = queryset.count()
+    pages = max(1, (total + size - 1) // size)
+    try:
+        page = int(request.GET.get("page") or 1)
+    except (TypeError, ValueError):
+        page = 1
+    page = min(max(page, 1), pages)
+    start = (page - 1) * size
+    return {
+        "rows": list(queryset[start : start + size]),
+        "pg": {
+            "page": page,
+            "pages": pages,
+            "total": total,
+            "prev": page - 1 if page > 1 else pages,
+            "next": page + 1 if page < pages else 1,
+            "qs": f"{encoded}&" if encoded else "",
+            "base": request.path,
+        },
+    }
+
+
+def _area_options() -> list[dict]:
+    """地区下拉（老 areaList）：按报名单里出现过的地区去重。"""
+    return list(
+        PxbmRegistration.objects.exclude(area_code="")
+        .values("area_code", "area_name")
+        .distinct()
+        .order_by("area_code")
+    )
+
+
+def _subject_options() -> list[dict]:
+    """科目下拉（老 kmList）：取科目主数据，选项文字仍按老格式 `(code)名称`。"""
+    return list(Subject.objects.order_by("sort_order", "code").values("code", "name"))
+
+
+def _year_djc_options(queryset, prefix: str = "") -> tuple[list[str], list[str]]:
+    """年度 / 第几次 下拉（老 yyyyList / djcList）。"""
+    years = sorted(
+        {v for v in queryset.values_list(f"{prefix}yyyy", flat=True) if v}, reverse=True
+    )
+    djcs = sorted({v for v in queryset.values_list(f"{prefix}djc", flat=True) if v})
+    return years, djcs
+
+
+# ---------------------------------------------------------------------------
 # 机构侧
 # ---------------------------------------------------------------------------
 @login_required
+def todo_page(request, step: str):
+    """老系统有、新系统还没实现的栏目：菜单照旧显示，点进来是这页占位。"""
+    found = menus.find(step)
+    if found is None:
+        raise Http404(f"老系统没有 step={step} 这个页面")
+    group, item = found["group"], found["item"]
+    if item["name"]:
+        return redirect(f"enrollment:{item['name']}")
+    return render(
+        request,
+        "enrollment/todo.html",
+        {
+            "group": group,
+            "item": item,
+            "old_url": menus.old_url(group, item),
+            "flag_note": menus.FLAG_NOTES.get(item["flag"], ""),
+        },
+    )
+
+
+@login_required
 def my_applications(request):
     unit = services.require_unit(request.user)
-    queryset = (
-        Application.objects.filter(pxbm__dwid=unit.dwid)
-        .select_related("pxbm", "batch")
-        .order_by("-created_at")
-    )
+    base = Application.objects.filter(pxbm__dwid=unit.dwid).select_related("pxbm", "batch")
+    years, djcs = _year_djc_options(base, "pxbm__")
+    params = {
+        "yyyy_eq_": (request.GET.get("yyyy_eq_") or "").strip(),
+        "djc_eq_": (request.GET.get("djc_eq_") or "").strip(),
+        "state_eq_": (request.GET.get("state_eq_") or "").strip(),
+        "km_code_eq_": (request.GET.get("km_code_eq_") or "").strip(),
+        "xm_like_": (request.GET.get("xm_like_") or "").strip(),
+        "sfzhm_eq_": (request.GET.get("sfzhm_eq_") or "").strip(),
+    }
+    rows_qs = base.order_by("-pxbm__addt", "-created_at")
+    if params["yyyy_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__yyyy=params["yyyy_eq_"])
+    if params["djc_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__djc=params["djc_eq_"])
+    if params["state_eq_"]:
+        rows_qs = rows_qs.filter(state=params["state_eq_"])
+    if params["km_code_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__km_code=params["km_code_eq_"])
+    if params["xm_like_"]:
+        rows_qs = rows_qs.filter(pxbm__xm__icontains=params["xm_like_"])
+    if params["sfzhm_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__sfzhm=params["sfzhm_eq_"])
+    page = _paginate(request, rows_qs)
     return render(
         request,
         "enrollment/my_list.html",
         {
             "unit": unit,
-            "rows": queryset,
+            "rows": page["rows"],
+            "pg": page["pg"],
+            "query": params,
+            "years": years,
+            "djcs": djcs,
+            "kms": _subject_options(),
+            "states": Application.STATE_CHOICES,
         },
     )
 
@@ -267,6 +370,20 @@ def application_edit(request, pk: str):
         "enrollment/form.html",
         {"form": form, "unit": services.unit_for(request.user), "mode": "edit", "application": application},
     )
+
+
+@login_required
+@require_POST
+def application_delete(request, pk: str):
+    """机构删除报名（老 pxbmData2「删除报名」）：核定通过后不能删。"""
+    application = _org_application(request, pk)
+    try:
+        services.delete_application(application, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "报名已删除")
+    return redirect("enrollment:my-list")
 
 
 @login_required
@@ -408,16 +525,66 @@ def _detail_context(application: Application, *, association: bool, can_operate=
 @login_required
 def review_list(request):
     _association_only(request)
-    state = request.GET.get("state") or Application.STATE_SUBMITTED
-    queryset = Application.objects.select_related("pxbm", "batch").order_by("-updated_at")
-    queryset = _city_scope(request, queryset, "pxbm__")
+    base = _city_scope(
+        request,
+        Application.objects.select_related("pxbm", "batch"),
+        "pxbm__",
+    )
+    years, djcs = _year_djc_options(base, "pxbm__")
+    params = {
+        "yyyy_eq_": (request.GET.get("yyyy_eq_") or "").strip(),
+        "djc_eq_": (request.GET.get("djc_eq_") or "").strip(),
+        "state_eq_": (request.GET.get("state_eq_") or request.GET.get("state") or "").strip(),
+        "area_code_eq_": (request.GET.get("area_code_eq_") or "").strip(),
+        "km_code_eq_": (request.GET.get("km_code_eq_") or "").strip(),
+        "dwm_like_": (request.GET.get("dwm_like_") or "").strip(),
+        "xm_like_": (request.GET.get("xm_like_") or "").strip(),
+        "sfzhm_eq_": (request.GET.get("sfzhm_eq_") or "").strip(),
+    }
+    state = params["state_eq_"] or Application.STATE_SUBMITTED
+    rows_qs = base.order_by("-updated_at")
     if state != "all":
-        queryset = queryset.filter(state=state)
+        rows_qs = rows_qs.filter(state=state)
+    if params["yyyy_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__yyyy=params["yyyy_eq_"])
+    if params["djc_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__djc=params["djc_eq_"])
+    if params["area_code_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__area_code=params["area_code_eq_"])
+    if params["km_code_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__km_code=params["km_code_eq_"])
+    if params["dwm_like_"]:
+        rows_qs = rows_qs.filter(pxbm__dwm__icontains=params["dwm_like_"])
+    if params["xm_like_"]:
+        rows_qs = rows_qs.filter(pxbm__xm__icontains=params["xm_like_"])
+    if params["sfzhm_eq_"]:
+        rows_qs = rows_qs.filter(pxbm__sfzhm=params["sfzhm_eq_"])
+    page = _paginate(request, rows_qs)
+    for row in page["rows"]:
+        row.age_display = _age_of(row.pxbm.sfzhm)
     return render(
         request,
         "enrollment/review_list.html",
-        {"rows": queryset[:200], "state": state, "states": Application.STATE_CHOICES},
+        {
+            "rows": page["rows"],
+            "pg": page["pg"],
+            "state": state,
+            "states": Application.STATE_CHOICES,
+            "query": params,
+            "areas": _area_options(),
+            "kms": _subject_options(),
+            "years": years,
+            "djcs": djcs,
+        },
     )
+
+
+def _age_of(sfzhm: str) -> str:
+    try:
+        birth, _gender = services.parse_id_card(sfzhm or "")
+    except ValidationError:
+        return ""
+    return str(services.age_at(birth))
 
 
 @login_required
@@ -466,6 +633,21 @@ def review_decide(request, pk: str):
     except ValidationError as exc:
         messages.error(request, "；".join(exc.messages))
     return redirect("enrollment:review-detail", pk=application.id)
+
+
+@login_required
+@require_POST
+def review_delete(request, pk: str):
+    """协会删除报名（老 pxbmData2「删除」）：核定通过后不能删。"""
+    _association_only(request)
+    application = get_object_or_404(Application.objects.select_related("pxbm"), pk=pk)
+    try:
+        services.delete_application(application, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "报名已删除")
+    return redirect("enrollment:review-list")
 
 
 @login_required
@@ -542,19 +724,35 @@ def class_list(request):
                 messages.success(request, f"已建班级：{class_obj.name}")
                 return redirect("enrollment:class-detail", pk=class_obj.id)
 
-    rows = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")
+    rows_qs = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")
     if services.role_for(request.user) == "city":
         area_code, _area_name = services.city_area(request.user)
-        rows = rows.filter(pk__in=_classes_in_area(area_code).values("pk"))
-    rows = rows[:200]
+        rows_qs = rows_qs.filter(pk__in=_classes_in_area(area_code).values("pk"))
+    mid_filter = (request.GET.get("mid_eq_") or "").strip()
+    km_filter = (request.GET.get("km_code_eq_") or "").strip()
+    if mid_filter:
+        rows_qs = rows_qs.filter(mid=mid_filter)
+    if km_filter:
+        rows_qs = rows_qs.filter(km_code=km_filter)
+    page = _paginate(request, rows_qs)
+    real_counts = dict(
+        Application.objects.filter(pxbm__class_id__in=[row.id for row in page["rows"]])
+        .values_list("pxbm__class_id")
+        .annotate(n=Count("id"))
+    )
+    for row in page["rows"]:
+        row.real_un = real_counts.get(row.id, 0)
     return render(
         request,
         "enrollment/classes.html",
         {
-            "rows": rows,
+            "rows": page["rows"],
+            "pg": page["pg"],
             "batches": batches,
             "form": form,
             "selected_batch": request.POST.get("batch_id") or (batches[0].id if batches else ""),
+            "query": {"mid_eq_": mid_filter, "km_code_eq_": km_filter},
+            "kms": _subject_options(),
         },
     )
 
@@ -606,6 +804,21 @@ def class_detail(request, pk: str):
             "plans": class_obj.exam_plans.select_related("kscc").order_by("-created_at"),
         },
     )
+
+
+@login_required
+@require_POST
+def class_delete(request, pk: str):
+    """协会删除班级（老 createPxClass「删除」）：已编人则拒绝，与老 real_un==0 同义。"""
+    _association_only(request)
+    class_obj = get_object_or_404(PxbmClass, pk=pk)
+    try:
+        services.delete_class(class_obj, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "培训班级已删除")
+    return redirect("enrollment:class-list")
 
 
 @login_required
@@ -666,19 +879,31 @@ def exam_list(request):
             return redirect("enrollment:exam-detail", pk=plan.id)
 
     classes = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")
-    rows = ExamPlan.objects.select_related("kscc", "class_obj").order_by("-created_at")
+    rows_qs = ExamPlan.objects.select_related("kscc", "class_obj").order_by("-created_at")
     if services.role_for(request.user) == "city":
         area_code, _area_name = services.city_area(request.user)
         local_classes = _classes_in_area(area_code)
         classes = classes.filter(pk__in=local_classes.values("pk"))
-        rows = rows.filter(class_obj__in=local_classes)
+        rows_qs = rows_qs.filter(class_obj__in=local_classes)
+    yyyy_filter = (request.GET.get("yyyy_eq_") or "").strip()
+    djc_filter = (request.GET.get("djc_eq_") or "").strip()
+    if yyyy_filter:
+        rows_qs = rows_qs.filter(kscc__yyyy=yyyy_filter)
+    if djc_filter:
+        rows_qs = rows_qs.filter(kscc__djc=djc_filter)
+    years, djcs = _year_djc_options(ExamPlan.objects, "kscc__")
+    page = _paginate(request, rows_qs)
     return render(
         request,
         "enrollment/exams.html",
         {
             "form": form,
             "classes": classes[:200],
-            "rows": rows[:200],
+            "rows": page["rows"],
+            "pg": page["pg"],
+            "years": years,
+            "djcs": djcs,
+            "query": {"yyyy_eq_": yyyy_filter, "djc_eq_": djc_filter},
         },
     )
 
@@ -716,6 +941,21 @@ def exam_detail(request, pk: str):
             ],
         },
     )
+
+
+@login_required
+@require_POST
+def exam_plan_delete(request, pk: str):
+    """协会删除考试场次（老 ksbmDjcGl「删除」）：已有成绩则拒绝。"""
+    _association_only(request)
+    plan = get_object_or_404(ExamPlan.objects.select_related("kscc"), pk=pk)
+    try:
+        services.delete_exam_plan(plan, actor=request.user, ip=_ip(request))
+    except ValidationError as exc:
+        messages.error(request, "；".join(exc.messages))
+    else:
+        messages.success(request, "考试场次已删除")
+    return redirect("enrollment:exam-list")
 
 
 @login_required
@@ -1061,14 +1301,41 @@ def cert_list(request):
     发证类动作（预发证、一键发证、换证、重出证）仍只对协会侧写角色开放，
     模板用 `can_operate` 控制区块显示，视图侧由各自动作再校验一次。
     """
-    keyword = (request.GET.get("q") or "").strip()
-    queryset = services.certificates_for(request.user).order_by("-created_at")
+    params = {
+        "q": (request.GET.get("q") or "").strip(),
+        "area_code_eq_": (request.GET.get("area_code_eq_") or "").strip(),
+        "dwm_like_": (request.GET.get("dwm_like_") or "").strip(),
+        "xm_like_": (request.GET.get("xm_like_") or "").strip(),
+        "sfzhm_eq_": (request.GET.get("sfzhm_eq_") or "").strip(),
+        "xh_ge_": (request.GET.get("xh_ge_") or "").strip(),
+        "xh_le_": (request.GET.get("xh_le_") or "").strip(),
+    }
+    keyword = params["q"]
+    scope = services.certificates_for(request.user)
+    queryset = scope.order_by("-created_at")
     if keyword:
         queryset = queryset.filter(
             Q(xm__icontains=keyword)
             | Q(sfzhm__icontains=keyword)
             | Q(hgz_no__icontains=keyword)
         )
+    if params["area_code_eq_"]:
+        queryset = queryset.filter(
+            Q(practice_area_code=params["area_code_eq_"])
+            | Q(practice_area_code="", area_code=params["area_code_eq_"])
+        )
+    if params["dwm_like_"]:
+        queryset = queryset.filter(
+            Q(practice_unit_name__icontains=params["dwm_like_"]) | Q(dwm__icontains=params["dwm_like_"])
+        )
+    if params["xm_like_"]:
+        queryset = queryset.filter(xm__icontains=params["xm_like_"])
+    if params["sfzhm_eq_"]:
+        queryset = queryset.filter(sfzhm=params["sfzhm_eq_"])
+    if params["xh_ge_"]:
+        queryset = queryset.filter(hgz_no__gte=params["xh_ge_"])
+    if params["xh_le_"]:
+        queryset = queryset.filter(hgz_no__lte=params["xh_le_"])
     can_operate = services.can_operate(request.user)
     publicities = (
         PromisePublicity.objects.filter(state=PromisePublicity.STATE_PUBLISHED).order_by(
@@ -1077,13 +1344,18 @@ def cert_list(request):
         if can_operate
         else PromisePublicity.objects.none()
     )
-    scope = services.certificates_for(request.user)
+    page = _paginate(request, queryset.prefetch_related("subjects"))
+    for row in page["rows"]:
+        row.xb_display = _gender_of(row.sfzhm)
     return render(
         request,
         "enrollment/certs.html",
         {
-            "rows": queryset.prefetch_related("subjects")[:200],
+            "rows": page["rows"],
+            "pg": page["pg"],
+            "query": params,
             "keyword": keyword,
+            "areas": _area_options(),
             "publicities": publicities,
             "total": scope.count(),
             "pending_count": scope.filter(
@@ -1097,6 +1369,14 @@ def cert_list(request):
             "edu_majors": Subject.training_choices(),
         },
     )
+
+
+def _gender_of(sfzhm: str) -> str:
+    try:
+        _birth, gender = services.parse_id_card(sfzhm or "")
+    except ValidationError:
+        return ""
+    return gender
 
 
 @login_required

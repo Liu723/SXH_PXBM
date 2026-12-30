@@ -1,0 +1,24 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ item.label }}{% endblock %}
+{# 老系统有、本期未实现的栏目：只报栏目的来处，不做假页面 #}
+{% block content %}
+<h1 class="title">{{ item.label }}</h1>
+
+<div class="tisbox">
+  <p class="tit">本期未实现</p>
+  <p>这一栏是老系统「{{ group.label }}」下的「{{ item.label }}」。新系统还没做到这一页，
+     菜单按老 JSP 照样列出，点进来先给这页占位说明，页面结构待按老 JSP 逐项搬。</p>
+  {% if flag_note %}<p class="org">{{ flag_note }}</p>{% endif %}
+</div>
+
+<div class="formtable">
+  <table>
+    <tr><th>老系统主栏目</th><td>{{ group.label }}</td></tr>
+    <tr><th>老系统子栏目</th><td>{{ item.label }}</td></tr>
+    <tr><th>老系统 step</th><td>{{ item.step }}</td></tr>
+    <tr><th>老系统地址</th><td>{{ old_url }}</td></tr>
+    <tr><th>老系统框架</th><td>{{ group.source }}</td></tr>
+    <tr><th>本期状态</th><td>本期未实现（占位页）</td></tr>
+  </table>
+</div>
+{% endblock %}

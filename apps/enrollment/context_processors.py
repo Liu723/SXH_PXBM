@@ -4,81 +4,17 @@
 - unit        机构（land_ty = 'jcdw'）：只看本单位数据，入口 /enroll/
 - city        地市协会（land_ty = 'dq' 地区管理员）：按 area_code 看本市数据，只读
 - province    省协会（后台管理账号）：看全省数据并办理全部业务
+
+菜单树在 menus.py，逐项照老系统 comm/framexh.jsp（省协会）、comm/framejc.jsp
+（机构）、comm/frameDq.jsp（地市）的 mainNav + secMenu 搬，顺序不动。
+老系统有、新系统还没实现的项 URL 指向 /enroll/todo/<step>/ 占位页。
 """
 
 from __future__ import annotations
 
 from django.urls import NoReverseMatch, reverse
 
-from . import services
-
-# 机构菜单：对应老系统 framejc.jsp 的「继续教育报名 / 培训报名」
-UNIT_MENU = [
-    {"key": "bm", "label": "培训报名", "items": [
-        ("my-list", "我的报名"),
-        ("create", "新建报名"),
-    ]},
-    {"key": "op", "label": "实操管理", "items": [
-        ("promise-list", "实操承诺"),
-        ("op-scores", "实操成绩"),
-        ("op-retakes", "待补考"),
-    ]},
-    # 机构只能查本单位持证人员（数据范围在 services.certificates_for 收敛）
-    {"key": "zs", "label": "证书查询", "items": [
-        ("cert-list", "本单位证书"),
-        ("cert-changes", "变更记录"),
-    ]},
-]
-
-# 协会菜单：对应老系统 framexh.jsp 的一级菜单（注册审核/培训管理/考试报名/…）
-PROVINCE_MENU = [
-    {"key": "sh", "label": "报名审核", "items": [
-        ("review-list", "待审报名"),
-    ]},
-    {"key": "px", "label": "培训管理", "items": [
-        ("class-list", "培训班级"),
-    ]},
-    {"key": "ks", "label": "考试报名", "items": [
-        ("exam-list", "考试计划"),
-    ]},
-    {"key": "op", "label": "实操管理", "items": [
-        ("promise-review-list", "承诺审批"),
-        ("publicity-list", "人员公示"),
-        ("op-review", "实操确认"),
-        ("op-publicities", "实操公示"),
-        ("op-recalls", "待撤证"),
-    ]},
-    {"key": "zs", "label": "证书管理", "items": [
-        ("cert-list", "证书台账"),
-        ("cert-changes", "变更记录"),
-    ]},
-    {"key": "jy", "label": "继续教育", "items": [
-        ("edu-batches", "继续教育批次"),
-    ]},
-]
-
-# 地市协会：只挂查询类页面（报名/培训/考试/证书），数据按本地区收敛且只读
-CITY_MENU = [
-    {"key": "sh", "label": "报名审核", "items": [
-        ("review-list", "待审报名"),
-    ]},
-    {"key": "px", "label": "培训管理", "items": [
-        ("class-list", "培训班级"),
-    ]},
-    {"key": "ks", "label": "考试报名", "items": [
-        ("exam-list", "考试计划"),
-    ]},
-    {"key": "zs", "label": "证书管理", "items": [
-        ("cert-list", "证书台账"),
-        ("cert-changes", "变更记录"),
-    ]},
-]
-
-MENUS = {
-    "unit": UNIT_MENU,
-    "city": CITY_MENU,
-    "province": PROVINCE_MENU,
-}
+from . import menus, services
 
 ROLE_LABELS = {
     "unit": "机构",
@@ -95,11 +31,15 @@ ROLE_HOME = {
 }
 
 ROLE_HINTS = {
-    "unit": "机构账号在「我的报名」里填报本单位数据，审核台页面不对机构开放。",
-    "city": "地市协会账号按绑定地区查看本市报名与证书，只读；写操作不对地市开放。",
+    "unit": "机构账号在「培训报名」里填报本单位数据，审核台页面不对机构开放。",
+    "city": "地市协会账号按绑定地区查看本市报名，只读；写操作不对地市开放。",
     "province": "省协会（后台管理账号）可以看全省数据并办理全部业务。",
     "anonymous": "当前未登录，请先登录再访问。",
 }
+
+# 菜单项标记：文案与标签统一在 menus.py
+FLAG_NOTES = menus.FLAG_NOTES
+FLAG_TAGS = menus.FLAG_TAGS
 
 # 详情/动作页归到所属列表页，菜单才不会出现「没有高亮项」
 ALIASES = {
@@ -118,12 +58,15 @@ ALIASES = {
     "promise-decide": "promise-review-list",
     "review-detail": "review-list",
     "review-decide": "review-list",
+    "review-delete": "review-list",
     "review-material-decide": "review-list",
     "review-photo-decide": "review-list",
     "class-detail": "class-list",
     "class-assign": "class-list",
     "class-trained": "class-list",
+    "class-delete": "class-list",
     "exam-detail": "exam-list",
+    "exam-plan-delete": "exam-list",
     "score-record": "exam-list",
     "publicity-detail": "publicity-list",
     "publicity-generate": "publicity-list",
@@ -166,26 +109,72 @@ def _safe_reverse(url_name: str) -> str:
         return "#"
 
 
+def _item_url(item: dict) -> str:
+    """已实现项指向真实页面，未实现项指向占位页。"""
+    if item["name"]:
+        return _safe_reverse(item["name"])
+    return _todo_url(item["step"])
+
+
+def _todo_url(step: str) -> str:
+    try:
+        return reverse("enrollment:todo", args=[step])
+    except NoReverseMatch:
+        return "#"
+
+
+def _active_position(request, role: str):
+    """当前页面命中的 (主栏目 key, 老 step)。"""
+    url_name = _url_name(request)
+    if url_name == "todo":
+        step = (getattr(request.resolver_match, "kwargs", None) or {}).get("step", "")
+        found = menus.find(step)
+        if found:
+            return found["group"]["key"], step, found["role"] != role
+        return None, None, False
+
+    canonical = ALIASES.get(url_name, url_name)
+    for group in menus.groups_for(role):
+        for item in group["items"]:
+            if item["name"] == canonical:
+                return group["key"], item["step"], False
+    return None, None, False
+
+
 def enrollment_role(request):
     user = getattr(request, "user", None)
     role = services.role_for(user)
-    groups = MENUS.get(role, [])
+    groups = menus.groups_for(role)
 
-    active_group, active_item = None, None
-    canonical = ALIASES.get(_url_name(request), _url_name(request))
-    for group in groups:
-        for url_name, _label in group["items"]:
-            if url_name == canonical:
-                active_group, active_item = group["key"], url_name
+    active_group, active_step, foreign = _active_position(request, role)
     if active_group is None and groups:
         active_group = groups[0]["key"]
 
-    items = []
+    tabs, items = [], []
     for group in groups:
-        if group["key"] == active_group:
+        is_active = group["key"] == active_group
+        landing = next((i for i in group["items"] if i["name"]), group["items"][0])
+        tabs.append(
+            {
+                "key": group["key"],
+                "label": group["label"],
+                "tag": group.get("tab_tag", ""),
+                "url": _item_url(landing),
+                "active": is_active,
+            }
+        )
+        if is_active:
             items = [
-                {"label": label, "url": _safe_reverse(url_name), "active": url_name == active_item}
-                for url_name, label in group["items"]
+                {
+                    "label": item["label"],
+                    "url": _item_url(item),
+                    "step": item["step"],
+                    "flag": item["flag"],
+                    "tag": FLAG_TAGS.get(item["flag"], ""),
+                    "note": FLAG_NOTES.get(item["flag"], ""),
+                    "active": item["step"] == active_step,
+                }
+                for item in group["items"]
             ]
 
     return {
@@ -195,17 +184,10 @@ def enrollment_role(request):
         "role_hint": ROLE_HINTS.get(role, ""),
         "role_home": _safe_reverse(ROLE_HOME.get(role, "my-list")),
         "menu": {
-            "groups": [
-                {
-                    "key": group["key"],
-                    "label": group["label"],
-                    "url": _safe_reverse(group["items"][0][0]),
-                    "active": group["key"] == active_group,
-                }
-                for group in groups
-            ],
+            "groups": tabs,
             "items": items,
             "active_group": active_group,
-            "active_item": active_item,
+            "active_item": active_step,
+            "foreign": foreign,
         },
     }

@@ -1,0 +1,15 @@
+{# 老系统分页行（css_px.css 原样）：页：P/P 记录数：N + 首页/前页/后页/末页 + 转到 #}
+<tr>
+  <td colspan="{{ colspan }}">
+    &nbsp;页：{{ pg.page }}/{{ pg.pages }}&nbsp;&nbsp;记录数：{{ pg.total }}条&nbsp;
+    <a href="{{ pg.base }}?{{ pg.qs }}page=1">&lt;&lt; 首页</a>
+    <a href="{{ pg.base }}?{{ pg.qs }}page={{ pg.prev }}">&lt; 前页</a>
+    <a href="{{ pg.base }}?{{ pg.qs }}page={{ pg.next }}">后页 &gt;</a>
+    <a href="{{ pg.base }}?{{ pg.qs }}page={{ pg.pages }}">末页 &gt;&gt;</a>&nbsp;&nbsp;转到
+    <form method="get" action="{{ pg.base }}" style="display:inline">
+      {% for key, values in request.GET.lists %}{% if key != "page" %}{% for value in values %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}{% endif %}{% endfor %}
+      <input class="inp" type="text" name="page" value="{{ pg.page }}"/>页
+      <input class="btn" type="submit" value="go"/>
+    </form>
+  </td>
+</tr>

@@ -3340,8 +3340,9 @@ class CityIsolationTests(TestCase):
         )
 
         resp = self.client.get(reverse("enrollment:exam-list"))
-        self.assertContains(resp, "杭州考场")
-        self.assertNotContains(resp, "宁波考场")
+        # 考试列表按老 JSP（ksbmDjcGl）不显示考场地点，用班级科目名判断收敛
+        self.assertContains(resp, class_hz.kmm)
+        self.assertNotContains(resp, class_nb.kmm)
         self.assertEqual(
             self.client.get(reverse("enrollment:exam-detail", args=[plan_hz.id])).status_code, 200
         )
