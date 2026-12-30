@@ -3609,3 +3609,120 @@ class BackfillCertificateAreaTests(TestCase):
         self.assertEqual((cert.area_code, cert.area_name), ("02", "湖州"))
         self.assertEqual(cert.practice_area_code, "")
 
+
+class ImportYidaPracticeUnitsTests(TestCase):
+    """宜搭 8D65 从业机构字段导入：写法归一、覆盖反推值、空值保留反推、幂等。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        Unit.objects.create(dwid="DW-YD-HZ", name="杭州从业检测有限公司", area_code="01", area_name="杭州")
+        Unit.objects.create(dwid="DW-YD-NB", name="宁波从业检测有限公司", area_code="04", area_name="宁波")
+        Unit.objects.create(dwid="DW-YD-TZ", name="台州从业检测有限公司", area_code="06", area_name="台州")
+
+    def _cert(self, sfzhm, hgz_no, **kwargs):
+        return Certificate.objects.create(
+            sfzhm=sfzhm, xm="宜搭从业", hgz_no=hgz_no,
+            practice_unit_name="老人员表反推单位", **kwargs
+        )
+
+    def _dump(self, rows):
+        root = Path(tempfile.mkdtemp())
+        shard = root / "01_杭州"
+        shard.mkdir(parents=True)
+        (shard / "00001.json").write_text(
+            json.dumps({"page": 1, "total": len(rows), "rows": rows}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        self.addCleanup(shutil.rmtree, root, True)
+        return root
+
+    @staticmethod
+    def _row(sfzhm, unit, area, issued="2024-05-06"):
+        return {
+            "textField_logkj5y4": sfzhm,
+            "multiSelectField_logkj5y1": [unit] if unit else [],
+            "textareaField_m03ajeu9": "",
+            "textField_lsafpv4k": area,
+            "dateField_lolgjaqo": issued,
+        }
+
+    def test_import_normalizes_and_overwrites(self):
+        moved = self._cert("330101198001010022", "浙质检092001", area_code="06", area_name="台州",
+                           practice_area_code="04", practice_area_name="宁波")
+        placeholder = self._cert("330101198001010033", "浙质检092002", area_code="01", area_name="杭州",
+                                 practice_area_code="04", practice_area_name="宁波")
+        unknown = self._cert("330101198001010044", "浙质检092003", area_code="06", area_name="台州",
+                             practice_area_code="04", practice_area_name="宁波")
+        manual = self._cert("330101198001010055", "浙质检092004", area_code="01", area_name="杭州",
+                            practice_area_code="04", practice_area_name="宁波")
+        with_suffix = self._cert("330101198001010066", "浙质检092005",
+                                 practice_area_code="04", practice_area_name="宁波")
+        with_code = self._cert("330101198001010077", "浙质检092006",
+                               practice_area_code="04", practice_area_name="宁波")
+        # 同一人两行：旧行宁波 2019、新行杭州 2024 → 取新行
+        dump = self._dump(
+            [
+                self._row("330101198001010022", "杭州宜搭乘检测有限公司", "杭州"),
+                self._row("330101198001010033", "宁波宜搭乘检测有限公司", "--"),
+                self._row("330101198001010044", "省外某检测有限公司", "省外"),
+                self._row("330101198001010066", "杭州宜搭乘检测有限公司", "杭州市"),
+                self._row("330101198001010077", "杭州宜搭乘检测有限公司", "01 杭州"),
+                self._row("330101198001010088", "宁波宜搭乘检测有限公司", "宁波", "2019-01-01"),
+                self._row("330101198001010088", "杭州宜搭乘检测有限公司", "杭州", "2024-01-01"),
+            ]
+        )
+        newest = self._cert("330101198001010088", "浙质检092007",
+                           practice_area_code="04", practice_area_name="宁波")
+
+        out = StringIO()
+        call_command("import_yida_practice_units", "--dump", str(dump), stdout=out)
+        text = out.getvalue()
+        self.assertIn("按身份证去重 6 人", text)
+        self.assertIn("宜搭覆盖 6 张，改写 6 张", text)
+        self.assertIn("仍靠 MAN 反推 1 张", text)
+        self.assertIn("无法归一的地区原值 '省外'：1 张", text)
+
+        moved.refresh_from_db()
+        self.assertEqual((moved.practice_area_code, moved.practice_area_name), ("01", "杭州"))
+        self.assertEqual(moved.practice_unit_name, "杭州宜搭乘检测有限公司")
+
+        # 宜搭地区为空（--）：保留 MAN 反推值
+        placeholder.refresh_from_db()
+        self.assertEqual((placeholder.practice_area_code, placeholder.practice_area_name), ("04", "宁波"))
+
+        # 认不出的写法归 13 其它
+        unknown.refresh_from_db()
+        self.assertEqual((unknown.practice_area_code, unknown.practice_area_name), ("13", "其它"))
+
+        # 8D65 无此人：原样保留
+        manual.refresh_from_db()
+        self.assertEqual((manual.practice_area_code, manual.practice_area_name), ("04", "宁波"))
+
+        # 写法差异都归一到地区码口径
+        for cert in (with_suffix, with_code, newest):
+            cert.refresh_from_db()
+        self.assertEqual((with_suffix.practice_area_code, with_suffix.practice_area_name), ("01", "杭州"))
+        self.assertEqual((with_code.practice_area_code, with_code.practice_area_name), ("01", "杭州"))
+        self.assertEqual((newest.practice_area_code, newest.practice_area_name), ("01", "杭州"))
+
+        # 幂等：重跑改写 0 张
+        out = StringIO()
+        call_command("import_yida_practice_units", "--dump", str(dump), stdout=out)
+        self.assertIn("改写 0 张", out.getvalue())
+
+    def test_textarea_fallback_and_dry_run(self):
+        cert = self._cert("330101198001010099", "浙质检092008",
+                          practice_area_code="04", practice_area_name="宁波")
+        row = self._row("330101198001010099", "", "杭州")
+        row["textareaField_m03ajeu9"] = "备用填写的从业机构"
+        dump = self._dump([row])
+        out = StringIO()
+        call_command("import_yida_practice_units", "--dump", str(dump), "--dry-run", stdout=out)
+        self.assertIn("--dry-run", out.getvalue())
+        self.assertIn("改写 1 张", out.getvalue())
+        cert.refresh_from_db()
+        self.assertEqual(cert.practice_area_code, "04")
+        call_command("import_yida_practice_units", "--dump", str(dump), stdout=StringIO())
+        cert.refresh_from_db()
+        self.assertEqual(cert.practice_unit_name, "备用填写的从业机构")
+        self.assertEqual((cert.practice_area_code, cert.practice_area_name), ("01", "杭州"))

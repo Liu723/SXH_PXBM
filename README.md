@@ -244,6 +244,12 @@ Copy-Item .env.example .env
   一个人多条历史记录按 `ADDT` 倒序、跳过 `IS_MAY_DEL`/`IS_LOCK`；主体机构按证书/报名自身单位归位，
   解析不到时只在为空时兜底。报告分四组数：从业地区改写/首次填充、主体地区纠正/补齐、
   两套地区不一致（主体≠从业，分公司跨地区场景）、无法确定（并用主体值兜底），另附两套地区分布。
+- 从业机构权威来源：`python manage.py import_yida_practice_units`（幂等，支持 `--dry-run`）。
+  读本地 8D65 分片（`_legacy_tmp/yida/pages/8D65_UNIT/shards`，按从业机构地区 11 个取值 + `--` 占位分片拉取，
+  合计 31,424 / 31,424 无缺口），按身份证取最新发证日期一行的
+  `multiSelectField_logkj5y1`（空则 `textareaField_m03ajeu9`）与 `textField_lsafpv4k`，
+  覆盖 MAN 反推的从业值；宜搭两个字段为空才保留反推值，都为空用主体兜底。
+  地区写法统一折算成现有地区码（`杭州`/`杭州市`/`01 杭州` → `01 杭州`，认不出归 `13 其它`）。
 
 **状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
 
