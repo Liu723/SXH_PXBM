@@ -2,14 +2,14 @@
 {% block title %}公示名单{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ publicity.batch_no }}</h2>
-      <div class="muted">
+      <h2>{{ publicity.batch_no }}</h2>
+      <p class="page-sub">
         批次 {{ publicity.yyyy }}-{{ publicity.djc }}｜{{ publicity.kmm }}（{{ publicity.km_code }}）｜{{ publicity.category }} 类｜{{ publicity.person_count }} 人
-      </div>
+      </p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <span class="badge badge-{{ publicity.state }}">{{ publicity.get_state_display }}</span>
       <a class="btn btn-ghost" href="{% url 'enrollment:publicity-list' %}">返回台账</a>
     </div>
@@ -27,9 +27,9 @@
     </form>
     {% endif %}
     {% if publicity.state == "period" %}
-    <form class="inline-form" method="post" action="{% url 'enrollment:publicity-confirm' publicity.id %}" style="margin:0">
+    <form class="toolbar" method="post" action="{% url 'enrollment:publicity-confirm' publicity.id %}" style="margin:0">
       {% csrf_token %}
-      <div class="field" style="min-width:220px">
+      <div class="field" style="min-width:260px">
         <label>公示确认依据（写进审计）</label>
         <input name="basis" maxlength="200" placeholder="例：公示 7 天无异议">
       </div>
@@ -37,51 +37,69 @@
     </form>
     {% endif %}
   </div>
-  <div class="muted" style="margin-top:10px">
+  <div class="notice">
     公示确认后：名单与人员状态置「已公示」，对应报名单的公示状态同步为「已公示」，公示批次写入报名单。
     {% if publicity.confirmed_at %}确认人 {{ publicity.confirmed_by.username|default:"—" }}｜{{ publicity.confirmed_at|date:"Y-m-d H:i" }}{% endif %}
   </div>
 </div>
 
 <div class="card">
-  <h2>公示人员</h2>
-  <table>
-    <thead><tr><th>序号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>承诺类别</th><th>公示状态</th></tr></thead>
-    <tbody>
-      {% for person in persons %}
-      <tr>
-        <td>{{ forloop.counter }}</td>
-        <td>{{ person.xm }}</td>
-        <td>{{ person.sfzhm }}</td>
-        <td>{{ person.dwm }}</td>
-        <td>{{ person.kmm }}（{{ person.km_code }}）</td>
-        <td>{{ person.category }}</td>
-        <td><span class="badge badge-{{ person.publicity_state }}">{{ person.get_publicity_state_display }}</span></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">名单里还没有人员。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>公示人员 <span class="muted">共 {{ persons|length }} 人</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>序号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>承诺类别</th><th>公示状态</th></tr></thead>
+      <tbody>
+        {% for person in persons %}
+        <tr>
+          <td>{{ forloop.counter }}</td>
+          <td>{{ person.xm }}</td>
+          <td>{{ person.sfzhm }}</td>
+          <td>{{ person.dwm }}</td>
+          <td>{{ person.kmm }}<span class="muted">（{{ person.km_code }}）</span></td>
+          <td>{{ person.category }}</td>
+          <td><span class="badge badge-{{ person.publicity_state }}">{{ person.get_publicity_state_display }}</span></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>名单里还没有人员</strong>
+              <p>生成名单时按「承诺审批通过且未公示」取人；如为空，说明本批次已全部公示过。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>操作审计</h2>
-  <table>
-    <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
-    <tbody>
-      {% for audit in audits %}
-      <tr>
-        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
-        <td>{{ audit.actor_name|default:"—" }}</td>
-        <td>{{ audit.get_action_display }}</td>
-        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
-        <td>{{ audit.basis|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="5" class="muted">还没有操作记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
+      <tbody>
+        {% for audit in audits %}
+        <tr>
+          <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+          <td>{{ audit.actor_name|default:"—" }}</td>
+          <td>{{ audit.get_action_display }}</td>
+          <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+          <td>{{ audit.basis|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5">
+            <div class="empty-inline">
+              <strong>还没有操作记录</strong>
+              <p>生成、开始公示、公示确认都会写一条审计。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

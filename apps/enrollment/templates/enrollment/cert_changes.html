@@ -2,11 +2,20 @@
 {% block title %}变更记录{% endblock %}
 {% block content %}
 <div class="card">
-  <h2>证书变更记录</h2>
-  <div class="muted" style="margin-bottom:10px">
-    按身份证号查询，列表按变更日期升序；类型枚举与宜搭「证书变更记录」表单一致（18 种）。
+  <div class="page-head">
+    <div>
+      <h2>证书变更记录</h2>
+      <p class="page-sub">按身份证号查询，列表按变更日期升序；类型枚举与宜搭「证书变更记录」表单一致（18 种）。</p>
+    </div>
+    <div class="page-actions">
+      {% if can_add %}
+      <a class="btn btn-ghost" href="#add">新增记录</a>
+      <a class="btn btn-ghost" href="#import">Excel 导入</a>
+      {% endif %}
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">证书台账</a>
+    </div>
   </div>
-  <form method="get" class="inline-form">
+  <form class="toolbar" method="get" style="margin:14px 0 0">
     <div class="field" style="min-width:260px">
       <label for="sfzhm">身份证号</label>
       <input id="sfzhm" name="sfzhm" value="{{ sfzhm }}" placeholder="18 位身份证号" maxlength="18">
@@ -24,11 +33,11 @@
     {% csrf_token %}
     <div class="grid2">
       <div class="field">
-        <label for="add-sfzhm">身份证号（必填）</label>
+        <label for="add-sfzhm">身份证号<span class="req">*</span></label>
         <input id="add-sfzhm" name="sfzhm" value="{{ sfzhm }}" maxlength="18" required>
       </div>
       <div class="field">
-        <label for="add-type">变更类型（必填）</label>
+        <label for="add-type">变更类型<span class="req">*</span></label>
         <select id="add-type" name="change_type" required>
           {% for value, label in type_choices %}
           <option value="{{ value }}">{{ label }}</option>
@@ -64,7 +73,7 @@
         <input id="add-old-unit" name="old_unit">
       </div>
       <div class="field">
-        <label for="add-new-unit">变更机构（机构名称变更/人员流动必填）</label>
+        <label for="add-new-unit">变更机构（机构名称变更 / 人员流动必填）</label>
         <input id="add-new-unit" name="new_unit">
       </div>
       <div class="field">
@@ -85,49 +94,63 @@
 </div>
 
 <div class="card" id="import">
-  <h2>Excel 导入（宜搭变更记录导出）</h2>
-  <div class="muted" style="margin-bottom:10px">
-    表头可用列：姓名 / 身份证号 / 证书编号 / 变更类型 / 变更日期 / 变更科目 /
-    继续教育专业 / 学分 / 原机构 / 变更机构 / 原场所 / 变更场所 / 变更内容；
-    「身份证号」「变更类型」必需，逐行校验，失败行会带行号回显。
-  </div>
-  <form method="post" action="{% url 'enrollment:cert-change-import' %}" enctype="multipart/form-data" class="inline-form">
+  <h2>Excel 导入 <span class="muted">（宜搭变更记录导出）</span></h2>
+  <form method="post" action="{% url 'enrollment:cert-change-import' %}" enctype="multipart/form-data" class="toolbar" style="margin-bottom:0">
     {% csrf_token %}
     <input type="hidden" name="sfzhm" value="{{ sfzhm }}">
-    <div class="field">
+    <div class="field" style="min-width:240px">
       <label for="import-file">Excel 文件（.xlsx）</label>
       <input id="import-file" type="file" name="file" accept=".xlsx" required>
     </div>
     <button class="btn btn-primary" type="submit">开始导入</button>
   </form>
+  <div class="notice">
+    表头可用列：姓名 / 身份证号 / 证书编号 / 变更类型 / 变更日期 / 变更科目 /
+    继续教育专业 / 学分 / 原机构 / 变更机构 / 原场所 / 变更场所 / 变更内容；
+    「身份证号」「变更类型」必需，逐行校验，失败行会带行号回显。
+  </div>
 </div>
 {% endif %}
 
 <div class="card" id="rows">
-  <h2>变更记录明细</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>变更日期</th><th>姓名</th><th>身份证号</th><th>证书编号</th>
-        <th>变更类型</th><th>变更内容</th><th>来源</th><th>记录人</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.change_date|date:"Y-m-d"|default:"—" }}</td>
-        <td>{{ row.xm|default:"—" }}</td>
-        <td>{{ row.sfzhm }}</td>
-        <td>{{ row.cert_no|default:"—" }}</td>
-        <td>{{ row.get_change_type_display }}</td>
-        <td>{{ row.content|default:"—" }}</td>
-        <td>{{ row.get_source_display }}</td>
-        <td>{{ row.created_by.username|default:"系统" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">没有匹配的变更记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>变更记录明细 <span class="muted">共 {{ total }} 条</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>变更日期</th><th>姓名</th><th>身份证号</th><th>证书编号</th>
+          <th>变更类型</th><th>变更内容</th><th>来源</th><th>记录人</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.change_date|date:"Y-m-d"|default:"—" }}</td>
+          <td>{{ row.xm|default:"—" }}</td>
+          <td>{{ row.sfzhm }}</td>
+          <td>{{ row.cert_no|default:"—" }}</td>
+          <td>{{ row.get_change_type_display }}</td>
+          <td>{{ row.content|default:"—" }}</td>
+          <td>{{ row.get_source_display }}</td>
+          <td>{{ row.created_by.username|default:"系统" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>没有匹配的变更记录</strong>
+              <p>{% if sfzhm %}该身份证下还没有变更记录，可点上方「新增记录」手工登记。{% else %}还没有任何变更记录；导入历史 Excel 或逐条新增。{% endif %}</p>
+              {% if sfzhm %}
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-changes' %}">查看全部记录</a>
+              </div>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

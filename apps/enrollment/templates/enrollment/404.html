@@ -1,0 +1,19 @@
+{% extends "enrollment/base.html" %}
+{% block title %}页面不存在{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="empty">
+    <div style="font-size:34px;font-weight:600;color:#c7d2dd;line-height:1.1;letter-spacing:.04em">404</div>
+    <strong>没有找到这个页面</strong>
+    <p>地址可能已经变更，或者这条记录已被删除。可以从下面的入口重新进入；扫码查验请直接扫证书上的二维码。</p>
+    <div class="page-actions">
+      {% if association %}
+      <a class="btn btn-primary" href="{% url 'enrollment:review-list' %}">回到审核台</a>
+      {% else %}
+      <a class="btn btn-primary" href="{% url 'enrollment:my-list' %}">回到我的报名</a>
+      {% endif %}
+      <a class="btn btn-ghost" href="/accounts/login/">重新登录</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

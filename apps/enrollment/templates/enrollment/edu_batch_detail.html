@@ -2,54 +2,52 @@
 {% block title %}继续教育 {{ batch.batch_no }}{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ batch.batch_no }}</h2>
-      <div class="muted">
-        {{ batch.title|default:"—" }}｜{{ batch.yyyy }} 年｜默认专业：{{ batch.major|default:"—" }}
-      </div>
+      <h2>{{ batch.batch_no }}</h2>
+      <p class="page-sub">{{ batch.title|default:"—" }}｜{{ batch.yyyy }} 年｜默认专业：{{ batch.major|default:"—" }}</p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <span class="badge badge-{{ batch.state }}">{{ batch.get_state_display }}</span>
+      {% if batch.state == "draft" %}
+      <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="state" value="enrolling">
+        <button class="btn btn-primary" type="submit">开放报名</button>
+      </form>
+      {% elif batch.state == "enrolling" %}
+      <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="state" value="closed">
+        <button class="btn btn-ghost" type="submit">截止报名</button>
+      </form>
+      {% else %}
+      <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="state" value="enrolling">
+        <button class="btn btn-ghost" type="submit">重新开放报名（补报）</button>
+      </form>
+      {% endif %}
       <a class="btn btn-ghost" href="{% url 'enrollment:edu-batches' %}">返回列表</a>
     </div>
   </div>
-  <div class="row-actions" style="margin-top:12px">
-    {% if batch.state == "draft" %}
-    <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
-      {% csrf_token %}
-      <input type="hidden" name="state" value="enrolling">
-      <button class="btn btn-primary" type="submit">开放报名</button>
-    </form>
-    {% elif batch.state == "enrolling" %}
-    <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
-      {% csrf_token %}
-      <input type="hidden" name="state" value="closed">
-      <button class="btn btn-ghost" type="submit">截止报名</button>
-    </form>
-    {% else %}
-    <form method="post" action="{% url 'enrollment:edu-batch-state' batch.id %}">
-      {% csrf_token %}
-      <input type="hidden" name="state" value="enrolling">
-      <button class="btn btn-ghost" type="submit">重新开放报名（补报）</button>
-    </form>
-    {% endif %}
-    <span class="muted">
-      报名 {{ enrollments|length }} 个科目｜结果=完成 {{ done_count }} 个科目｜已换证 {{ renewed_count }} 个科目
-    </span>
+  <div class="stats" style="margin:14px 0 0">
+    <div class="stat"><div class="k">报名科目</div><div class="n">{{ enrollments|length }}</div></div>
+    <div class="stat is-ok"><div class="k">结果=完成</div><div class="n">{{ done_count }}</div></div>
+    <div class="stat"><div class="k">已换证</div><div class="n">{{ renewed_count }}</div></div>
   </div>
 </div>
 
 {% if batch.state == "enrolling" %}
 <div class="card" id="enroll">
-  <h2>报名（上一版培训证科目，一人可报多个科目）</h2>
-  <div class="muted" style="margin-bottom:10px">
-    候选口径：上一版培训证编号非空、且还有**没换过**的目标专业。
+  <h2>报名 <span class="muted">（上一版培训证科目，一人可报多个科目）</span></h2>
+  <div class="notice" style="margin-top:0;margin-bottom:12px">
+    候选口径：上一版培训证编号非空、且还有<strong>没换过</strong>的目标专业。
     一条老科目对多个现行专业时按「老科目 × 目标专业」逐项列出，勾几个就报几个（1 个或 3 个都行），
     换证只按实际报名的目标专业生成。同一人只要还有可选目标就还在名单里（已有新证也不剔除）。
   </div>
-  <form method="get" class="inline-form">
-    <div class="field" style="min-width:240px">
+  <form class="toolbar" method="get">
+    <div class="field" style="min-width:260px">
       <label for="cand-q">搜索未报名科目</label>
       <input id="cand-q" name="q" value="{{ keyword }}" placeholder="姓名 / 身份证号 / 上一版培训证编号 / 专业">
     </div>
@@ -57,102 +55,123 @@
   </form>
   <form method="post" action="{% url 'enrollment:edu-enroll' batch.id %}">
     {% csrf_token %}
-    <div class="field" style="max-width:320px">
+    <div class="field" style="max-width:340px">
       <label for="enroll-major">本批继续教育专业（留空取批次默认）</label>
       <input id="enroll-major" name="major" value="{{ batch.major }}">
     </div>
-    <table>
-      <thead>
-        <tr>
-          <th style="width:36px"></th><th>姓名</th><th>身份证号</th>
-          <th>上一版培训证编号</th><th>上一版专业</th><th>目标专业（换证后）</th>
-          <th>已换目标</th><th>当前单位</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for candidate in candidates %}
-        <tr>
-          <td>
-            <input type="checkbox" name="pick" value="{{ candidate.subject.id }}|{{ candidate.target }}">
-          </td>
-          <td>{{ candidate.subject.certificate.xm }}</td>
-          <td>{{ candidate.subject.certificate.sfzhm }}</td>
-          <td>{{ candidate.subject.prev_cert_no }}</td>
-          <td>{{ candidate.subject.legacy_major|default:candidate.subject.kmm }}</td>
-          <td>{{ candidate.target }}</td>
-          <td>{{ candidate.converted|join:"、"|default:"—" }}</td>
-          <td>{{ candidate.subject.certificate.dwm|default:"待入职" }}</td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="8" class="muted">没有可报名的目标专业（都已转换或都已报名）。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <button class="btn btn-primary" type="submit" style="margin-top:12px">批量报名</button>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px"></th><th>姓名</th><th>身份证号</th>
+            <th>上一版培训证编号</th><th>上一版专业</th><th>目标专业（换证后）</th>
+            <th>已换目标</th><th>当前单位</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for candidate in candidates %}
+          <tr>
+            <td>
+              <input type="checkbox" name="pick" value="{{ candidate.subject.id }}|{{ candidate.target }}">
+            </td>
+            <td>{{ candidate.subject.certificate.xm }}</td>
+            <td>{{ candidate.subject.certificate.sfzhm }}</td>
+            <td>{{ candidate.subject.prev_cert_no }}</td>
+            <td>{{ candidate.subject.legacy_major|default:candidate.subject.kmm }}</td>
+            <td>{{ candidate.target }}</td>
+            <td>{{ candidate.converted|join:"、"|default:"—" }}</td>
+            <td>{{ candidate.subject.certificate.dwm|default:"待入职" }}</td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="8">
+              <div class="empty-inline">
+                <strong>没有可报名的目标专业</strong>
+                <p>{% if keyword %}搜索「{{ keyword }}」没有结果，换个关键词或清空搜索。{% else %}候选都已转换或都已报名；下一轮继续教育再来。{% endif %}</p>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="row-actions" style="margin-top:12px">
+      <button class="btn btn-primary" type="submit">批量报名</button>
+      <span class="muted">勾选的行整行变绿，便于核对</span>
+    </div>
   </form>
 </div>
 {% endif %}
 
 <div class="card" id="results">
-  <h2>报名名单与培训结果（按「老科目 × 目标专业」）</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>姓名</th><th>身份证号</th><th>上一版培训证编号</th>
-        <th>上一版专业</th><th>目标专业</th><th>培训结果</th><th>学分</th>
-        <th>培训日期</th><th>换证</th><th>操作</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for item in enrollment_rows %}
-      {% with row=item.enrollment %}
-      <tr>
-        <td>{{ row.xm }}</td>
-        <td>{{ row.sfzhm }}</td>
-        <td>{{ row.hgz_no|default:"—" }}</td>
-        <td>{{ row.subject.legacy_major|default:row.subject_name }}</td>
-        <td>{{ row.target_major }}</td>
-        <td>{{ row.get_result_display }}</td>
-        <td>{{ row.credit|default:"—" }}</td>
-        <td>{{ row.trained_at|date:"Y-m-d"|default:"—" }}</td>
-        <td>
-          {% if item.converted %}
-          <span class="badge badge-success">已换证</span>
-          {% else %}
-          <span class="badge badge-pending">未换证</span>
-          {% endif %}
-        </td>
-        <td>
-          <form method="post" action="{% url 'enrollment:edu-result' batch.id %}" class="row-actions">
-            {% csrf_token %}
-            <input type="hidden" name="enrollment_id" value="{{ row.id }}">
-            <select name="result">
-              {% for value, label in results %}
-              <option value="{{ value }}" {% if row.result == value %}selected{% endif %}>{{ label }}</option>
-              {% endfor %}
-            </select>
-            <input name="credit" value="{{ row.credit }}" placeholder="学分" style="width:70px">
-            <input type="date" name="trained_at" value="{{ row.trained_at|date:'Y-m-d' }}">
-            <button class="btn btn-ghost btn-sm" type="submit">登记</button>
-          </form>
-        </td>
-      </tr>
-      {% endwith %}
-      {% empty %}
-      <tr><td colspan="10" class="muted">本批次还没有报名科目。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>报名名单与培训结果 <span class="muted">（按「老科目 × 目标专业」，共 {{ enrollment_rows|length }} 条）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>姓名</th><th>身份证号</th><th>上一版培训证编号</th>
+          <th>上一版专业</th><th>目标专业</th><th>培训结果</th><th>学分</th>
+          <th>培训日期</th><th>换证</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in enrollment_rows %}
+        {% with row=item.enrollment %}
+        <tr>
+          <td>{{ row.xm }}</td>
+          <td>{{ row.sfzhm }}</td>
+          <td>{{ row.hgz_no|default:"—" }}</td>
+          <td>{{ row.subject.legacy_major|default:row.subject_name }}</td>
+          <td>{{ row.target_major }}</td>
+          <td>{{ row.get_result_display }}</td>
+          <td>{{ row.credit|default:"—" }}</td>
+          <td>{{ row.trained_at|date:"Y-m-d"|default:"—" }}</td>
+          <td>
+            {% if item.converted %}
+            <span class="badge badge-success">已换证</span>
+            {% else %}
+            <span class="badge badge-pending">未换证</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="{% url 'enrollment:edu-result' batch.id %}" class="row-actions">
+              {% csrf_token %}
+              <input type="hidden" name="enrollment_id" value="{{ row.id }}">
+              <select class="input-sm" name="result">
+                {% for value, label in results %}
+                <option value="{{ value }}" {% if row.result == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <input class="input-sm w-70" name="credit" value="{{ row.credit }}" placeholder="学分">
+              <input class="input-sm" type="date" name="trained_at" value="{{ row.trained_at|date:'Y-m-d' }}">
+              <button class="btn btn-ghost btn-sm" type="submit">登记</button>
+            </form>
+          </td>
+        </tr>
+        {% endwith %}
+        {% empty %}
+        <tr>
+          <td colspan="10">
+            <div class="empty-inline">
+              <strong>本批次还没有报名科目</strong>
+              <p>{% if batch.state == "enrolling" %}在上方勾选候选科目后「批量报名」。{% else %}批次未开放报名，先点上方「开放报名 / 重新开放报名」。{% endif %}</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card" id="run">
   <h2>一键批量换证</h2>
-  <div class="muted" style="margin-bottom:10px">
-    对「培训结果=完成且目标专业还没换过」的报名行逐条换证：只生成**报名的那个目标专业**，
+  <div class="notice" style="margin-top:0;margin-bottom:12px">
+    对「培训结果=完成且目标专业还没换过」的报名行逐条换证：只生成<strong>报名的那个目标专业</strong>，
     没报名 / 没完成的目标专业不换，旧科目留在上一版培训证侧；沿用原编号与原版本、
     同一人同批换证次数只 +1、新科目行指回老科目行与本批次，并只渲染当代科目重出 PDF。
   </div>
-  <form method="post" action="{% url 'enrollment:edu-run' batch.id %}">
+  <form class="row-actions" method="post" action="{% url 'enrollment:edu-run' batch.id %}">
     {% csrf_token %}
     <button class="btn btn-primary" type="submit" {% if not can_run %}disabled{% endif %}>一键批量换证</button>
     <span class="muted">
@@ -164,23 +183,32 @@
 
 <div class="card" id="tasks">
   <h2>换证任务</h2>
-  <table>
-    <thead><tr><th>任务</th><th>状态</th><th>目标</th><th>成功</th><th>失败</th><th>开始时间</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for task in tasks %}
-      <tr>
-        <td>{{ task.id|slice:":8" }}</td>
-        <td><span class="badge badge-{{ task.state }}">{{ task.get_state_display }}</span></td>
-        <td>{{ task.total }}</td>
-        <td>{{ task.success }}</td>
-        <td>{{ task.failed }}</td>
-        <td>{{ task.started_at|date:"Y-m-d H:i" }}</td>
-        <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:edu-task' task.id %}">看明细</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有换证任务。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>任务</th><th>状态</th><th>目标</th><th>成功</th><th>失败</th><th>开始时间</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for task in tasks %}
+        <tr>
+          <td>{{ task.id|slice:":8" }}</td>
+          <td><span class="badge badge-{{ task.state }}">{{ task.get_state_display }}</span></td>
+          <td>{{ task.total }}</td>
+          <td>{{ task.success }}</td>
+          <td>{{ task.failed }}</td>
+          <td>{{ task.started_at|date:"Y-m-d H:i" }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:edu-task' task.id %}">看明细</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有换证任务</strong>
+              <p>点上方「一键批量换证」后会生成任务，失败明细可在任务详情里重试。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

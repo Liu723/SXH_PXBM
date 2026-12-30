@@ -2,12 +2,14 @@
 {% block title %}考试计划{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">考试计划</h2>
-      <div class="muted">场次落老表 <code>ksgl_kscc</code>（考场编号按科目 001 起），计划人数与备注放 <code>enroll_exam_plan</code>。</div>
+      <h2>考试计划</h2>
+      <p class="page-sub">场次落老表 <code>ksgl_kscc</code>（考场编号按科目 001 起），计划人数与备注放 <code>enroll_exam_plan</code>。</p>
     </div>
-    <a class="btn btn-ghost" href="{% url 'enrollment:class-list' %}">培训班级</a>
+    <div class="page-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:class-list' %}">培训班级</a>
+    </div>
   </div>
 </div>
 
@@ -18,7 +20,7 @@
     {% if form.non_field_errors %}<div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>{% endif %}
     <div class="grid2">
       <div class="field">
-        <label>培训班级</label>
+        <label>培训班级<span class="req">*</span></label>
         <select name="class_id" required>
           {% for row in classes %}
           <option value="{{ row.id }}">{{ row.name }}（{{ row.kmm }}，{{ row.u_n|default:0 }} 人）</option>
@@ -30,7 +32,7 @@
       {% for field in form %}
         {% if field.name != "class_id" %}
         <div class="field">
-          <label>{{ field.label }}</label>
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
           {{ field }}
           {% if field.errors %}<span class="err">{{ field.errors|join:"；" }}</span>{% endif %}
         </div>
@@ -44,25 +46,38 @@
 </div>
 
 <div class="card">
-  <table>
-    <thead><tr><th>批次</th><th>考场编号</th><th>科目</th><th>考试时间</th><th>地点</th><th>计划人数</th><th>场次人数</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for plan in rows %}
-      <tr>
-        <td>{{ plan.kscc.yyyy }}-{{ plan.kscc.djc }}</td>
-        <td>{{ plan.kscc.cc_bh }}</td>
-        <td>{{ plan.kscc.km_code }}</td>
-        <td>{{ plan.kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ plan.kscc.t2|date:"Y-m-d H:i"|default:"—" }}</td>
-        <td>{{ plan.kscc.ksdd|default:"—" }}</td>
-        <td>{{ plan.plan_size }}</td>
-        <td>{{ plan.kscc.un|default:0 }}</td>
-        <td>{{ plan.get_state_display }}</td>
-        <td><a href="{% url 'enrollment:exam-detail' plan.id %}">录成绩</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="9" class="muted">还没有考试计划。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>考试场次 <span class="muted">共 {{ rows|length }} 个</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>批次</th><th>考场编号</th><th>科目</th><th>考试时间</th><th>地点</th><th>计划人数</th><th>场次人数</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for plan in rows %}
+        <tr>
+          <td>{{ plan.kscc.yyyy }}-{{ plan.kscc.djc }}</td>
+          <td>{{ plan.kscc.cc_bh }}</td>
+          <td>{{ plan.kscc.km_code }}</td>
+          <td>{{ plan.kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ plan.kscc.t2|date:"Y-m-d H:i"|default:"—" }}</td>
+          <td>{{ plan.kscc.ksdd|default:"—" }}</td>
+          <td>{{ plan.plan_size }}</td>
+          <td>{{ plan.kscc.un|default:0 }}</td>
+          <td>{{ plan.get_state_display }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:exam-detail' plan.id %}">录成绩</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="9">
+            <div class="empty-inline">
+              <strong>还没有考试计划</strong>
+              <p>先在「培训班级」建班并编入人员，再回来按班级生成考场。</p>
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:class-list' %}">去建培训班级</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

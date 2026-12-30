@@ -2,19 +2,19 @@
 {% block title %}实操成绩录入{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">实操成绩录入</h2>
-      <div class="muted">
+      <h2>实操成绩录入</h2>
+      <p class="page-sub">
         {{ unit.dwm }}｜结果六值：通过 / 未通过 / 缺考 / 违纪 / 弃考 / 参考；首考与补考分开录，协会确认后不可再改。
-      </div>
+      </p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <a class="btn btn-ghost" href="{% url 'enrollment:op-retakes' %}">待补考清单</a>
       <a class="btn btn-ghost" href="{% url 'enrollment:my-list' %}">我的报名</a>
     </div>
   </div>
-  <form class="inline-form" method="get" style="margin-top:12px">
+  <form class="toolbar" method="get" style="margin:14px 0 0">
     <div class="field" style="min-width:220px">
       <label>报名批次</label>
       <select name="batch_id">
@@ -30,82 +30,103 @@
 </div>
 
 <div class="card">
-  <h2>已审核通过人员（可录实操成绩）</h2>
-  <table>
-    <thead>
-      <tr><th>姓名</th><th>身份证</th><th>科目</th><th>类别</th><th>首考</th><th>补考</th><th>录入</th></tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.app.pxbm.xm }}</td>
-        <td>{{ row.app.pxbm.sfzhm }}</td>
-        <td>{{ row.app.pxbm.kmm }}（{{ row.app.pxbm.km_code }}）</td>
-        <td>{{ row.category }}</td>
-        <td>
-          {% if row.first %}
-            <span class="badge badge-{{ row.first.state }}">{{ row.first.get_result_display }}</span>
-            <div class="muted">{{ row.first.get_state_display }}</div>
-          {% else %}—{% endif %}
-        </td>
-        <td>
-          {% if row.retake %}
-            <span class="badge badge-{{ row.retake.state }}">{{ row.retake.get_result_display }}</span>
-            <div class="muted">{{ row.retake.get_state_display }}</div>
-          {% else %}—{% endif %}
-        </td>
-        <td>
-          <form class="row-actions" method="post" action="{% url 'enrollment:op-scores' %}">
-            {% csrf_token %}
-            <input type="hidden" name="application_id" value="{{ row.app.id }}">
-            <select name="category" style="height:26px;border:1px solid #e5e7eb;border-radius:6px">
-              {% for value, label in categories %}
-              <option value="{{ value }}" {% if value == row.category %}selected{% endif %}>{{ label }}</option>
-              {% endfor %}
-            </select>
-            <select name="attempt" style="height:26px;border:1px solid #e5e7eb;border-radius:6px">
-              {% for value, label in attempts %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-            </select>
-            <select name="result" style="height:26px;border:1px solid #e5e7eb;border-radius:6px">
-              {% for value, label in results %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-            </select>
-            <input name="exam_date" type="date" style="height:26px;border:1px solid #e5e7eb;border-radius:6px">
-            <input name="score" placeholder="分数(可空)" style="width:86px;height:26px;border:1px solid #e5e7eb;border-radius:6px;padding:0 8px">
-            <input name="note" placeholder="备注" style="width:120px;height:26px;border:1px solid #e5e7eb;border-radius:6px;padding:0 8px">
-            <button class="btn btn-primary btn-sm" type="submit">保存</button>
-          </form>
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">这个批次没有已审核通过的人员（组织报名先过协会审核，再做实操考核）。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <div class="muted" style="margin-top:10px">
-    录入后老表 `PXBM.OP_ZT` 同步回写：通过 → 1、未通过 → 2、缺考/违纪/弃考/参考 → 0（老表只有三值，其余四值保留「未设置」）。
+  <h2>已审核通过人员 <span class="muted">（可录实操成绩，共 {{ rows|length }} 人）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>姓名</th><th>身份证</th><th>科目</th><th>类别</th><th>首考</th><th>补考</th><th>录入</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.app.pxbm.xm }}</td>
+          <td>{{ row.app.pxbm.sfzhm }}</td>
+          <td>{{ row.app.pxbm.kmm }}<span class="muted">（{{ row.app.pxbm.km_code }}）</span></td>
+          <td>{{ row.category }}</td>
+          <td>
+            {% if row.first %}
+              <span class="badge badge-{{ row.first.state }}">{{ row.first.get_result_display }}</span>
+              <div class="muted">{{ row.first.get_state_display }}</div>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if row.retake %}
+              <span class="badge badge-{{ row.retake.state }}">{{ row.retake.get_result_display }}</span>
+              <div class="muted">{{ row.retake.get_state_display }}</div>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            <form class="row-actions" method="post" action="{% url 'enrollment:op-scores' %}">
+              {% csrf_token %}
+              <input type="hidden" name="application_id" value="{{ row.app.id }}">
+              <select class="input-sm" name="category">
+                {% for value, label in categories %}
+                <option value="{{ value }}" {% if value == row.category %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <select class="input-sm" name="attempt">
+                {% for value, label in attempts %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+              </select>
+              <select class="input-sm" name="result">
+                {% for value, label in results %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+              </select>
+              <input class="input-sm" name="exam_date" type="date">
+              <input class="input-sm w-90" name="score" placeholder="分数(可空)">
+              <input class="input-sm w-110" name="note" placeholder="备注">
+              <button class="btn btn-primary btn-sm" type="submit">保存</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>这个批次没有可录入的人员</strong>
+              <p>实操成绩只对「报名已审核通过」的人员开放：先组织报名并过协会审核，再做实操考核。</p>
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:my-list' %}">去我的报名</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="notice">
+    录入后老表 <code>PXBM.OP_ZT</code> 同步回写：通过 → 1、未通过 → 2、缺考/违纪/弃考/参考 → 0（老表只有三值，其余四值保留「未设置」）。
   </div>
 </div>
 
 <div class="card">
   <h2>本单位最近录入</h2>
-  <table>
-    <thead><tr><th>录入时间</th><th>姓名</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>日期</th><th>状态</th></tr></thead>
-    <tbody>
-      {% for score in recent %}
-      <tr>
-        <td>{{ score.recorded_at|date:"Y-m-d H:i" }}</td>
-        <td>{{ score.xm }}</td>
-        <td>{{ score.kmm }}（{{ score.km_code }}）</td>
-        <td>{{ score.category }}</td>
-        <td>{{ score.get_attempt_display }}</td>
-        <td>{{ score.get_result_display }}</td>
-        <td>{{ score.exam_date|date:"Y-m-d"|default:"—" }}</td>
-        <td><span class="badge badge-{{ score.state }}">{{ score.get_state_display }}</span></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">还没有录入过实操成绩。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>录入时间</th><th>姓名</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>日期</th><th>状态</th></tr></thead>
+      <tbody>
+        {% for score in recent %}
+        <tr>
+          <td>{{ score.recorded_at|date:"Y-m-d H:i" }}</td>
+          <td>{{ score.xm }}</td>
+          <td>{{ score.kmm }}<span class="muted">（{{ score.km_code }}）</span></td>
+          <td>{{ score.category }}</td>
+          <td>{{ score.get_attempt_display }}</td>
+          <td>{{ score.get_result_display }}</td>
+          <td>{{ score.exam_date|date:"Y-m-d"|default:"—" }}</td>
+          <td><span class="badge badge-{{ score.state }}">{{ score.get_state_display }}</span></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>还没有录入过实操成绩</strong>
+              <p>在上表选好类别、轮次与结果后点「保存」，最近录入会出现在这里。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

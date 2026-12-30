@@ -2,120 +2,144 @@
 {% block title %}证书 {{ cert.hgz_no }}{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ cert.hgz_no }}</h2>
-      <div class="muted">{{ cert.xm }}｜{{ cert.sfzhm }}｜{{ cert.dwm|default:"—" }}</div>
+      <h2>{{ cert.hgz_no }}</h2>
+      <p class="page-sub">{{ cert.xm }}｜{{ cert.sfzhm }}｜{{ cert.dwm|default:"—" }}</p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span>
-      <a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">返回台账</a>
       <a class="btn btn-ghost" href="{% url 'enrollment:cert-verify' cert.hgz_no %}" target="_blank">扫码页预览</a>
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">返回台账</a>
     </div>
   </div>
 </div>
 
 <div class="card">
   <h2>基本信息</h2>
-  <dl class="kv">
-    <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
-    <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—（新证不取此号，老证迁移时回填）" }}</dd>
-    <dt>证书版本</dt><dd>第 {{ cert.version }} 版</dd>
-    <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d H:i"|default:"—" }}</dd>
-    <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
-    <dt>来源</dt><dd>{{ cert.get_source_display }}</dd>
-    <dt>单位</dt><dd>{{ cert.dwm|default:"—" }}{% if cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
-  </dl>
+  <div class="detail-cols">
+    <dl class="kv">
+      <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
+      <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—（新证不取此号，老证迁移时回填）" }}</dd>
+      <dt>证书版本</dt><dd>第 {{ cert.version }} 版</dd>
+      <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+    </dl>
+    <dl class="kv">
+      <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
+      <dt>来源</dt><dd>{{ cert.get_source_display }}</dd>
+      <dt>单位</dt><dd>{{ cert.dwm|default:"—" }}{% if cert.area_name %}（{{ cert.area_name }}）{% endif %}</dd>
+    </dl>
+  </div>
 </div>
 
 <div class="card">
-  <h2>当代科目（合格证编号 {{ cert.hgz_no }}）</h2>
-  <table>
-    <thead><tr><th>科目</th><th>代际</th><th>类别</th><th>发证状态</th><th>来源</th><th>来源上一版科目</th><th>实操考核</th><th>发证时间</th></tr></thead>
-    <tbody>
-      {% for subject in subjects %}
-      <tr>
-        <td>{{ subject.kmm }}</td>
-        <td>{{ subject.get_kind_display }}</td>
-        <td>{% if subject.has_category %}{{ subject.category }}{% else %}—{% endif %}</td>
-        <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
-        <td>{{ subject.get_source_display }}</td>
-        <td>
-          {% if subject.source_subject %}
-          {{ subject.source_subject.legacy_major|default:subject.source_subject.kmm }}（{{ subject.source_subject.prev_cert_no }}）
-          {% else %}—{% endif %}
-        </td>
-        <td>{{ subject.practical_result|default:"—" }}</td>
-        <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">还没有当代科目。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>当代科目 <span class="muted">（合格证编号 {{ cert.hgz_no }}）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>科目</th><th>代际</th><th>类别</th><th>发证状态</th><th>来源</th><th>来源上一版科目</th><th>实操考核</th><th>发证时间</th></tr></thead>
+      <tbody>
+        {% for subject in subjects %}
+        <tr>
+          <td>{{ subject.kmm }}</td>
+          <td>{{ subject.get_kind_display }}</td>
+          <td>{% if subject.has_category %}{{ subject.category }}{% else %}—{% endif %}</td>
+          <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
+          <td>{{ subject.get_source_display }}</td>
+          <td>
+            {% if subject.source_subject %}
+            {{ subject.source_subject.legacy_major|default:subject.source_subject.kmm }}（{{ subject.source_subject.prev_cert_no }}）
+            {% else %}—{% endif %}
+          </td>
+          <td>{{ subject.practical_result|default:"—" }}</td>
+          <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>还没有当代科目</strong>
+              <p>公示确认后预发证、再一键发证，科目行才会落到本证书。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% if pending %}
-  <form method="post" action="{% url 'enrollment:cert-issue' %}" style="margin-top:12px">
+  <form class="toolbar" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:14px 0 0">
     {% csrf_token %}
     <input type="hidden" name="hgz_no" value="{{ cert.hgz_no }}">
     <button class="btn btn-primary" type="submit">发放本人 {{ pending }} 条待发证科目</button>
-    <span class="muted">（按人次批量发放请回台账用「一键发证」）</span>
+    <span class="muted">按人次批量发放请回台账用「一键发证」</span>
   </form>
   {% endif %}
+</div>
 
-  <h2 style="margin-top:20px">上一版培训证科目（来源侧，老行原样保留）</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>上一版培训证编号</th><th>上一版专业</th><th>可选目标专业</th>
-        <th>已换出的目标（批次）</th><th>转换批次</th><th>转换时间</th><th>状态</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for chain in legacy_rows %}
-      <tr>
-        <td>{{ chain.legacy.prev_cert_no }}</td>
-        <td>{{ chain.legacy.legacy_major|default:chain.legacy.kmm }}</td>
-        <td>{{ chain.targets|join:"、" }}</td>
-        <td>
-          {% for row in chain.derived %}
-          {{ row.kmm }}{% if row.converted_batch %}（{{ row.converted_batch.batch_no }}）{% endif %}{% if not forloop.last %}、{% endif %}
-          {% empty %}—{% endfor %}
-        </td>
-        <td>{{ chain.converted_batch.batch_no|default:"—" }}</td>
-        <td>{{ chain.converted_at|date:"Y-m-d H:i"|default:"—" }}</td>
-        <td>
-          {% if chain.deprecated %}
-          <span class="badge badge-pending">新标准已取消，不换证</span>
-          {% elif chain.converted %}
-          <span class="badge badge-success">{{ chain.derived|length }}/{{ chain.targets|length }} 已转换</span>
-          {% else %}
-          <span class="badge badge-pending">未转换</span>
-          {% endif %}
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">没有上一版培训证科目（当代证书）。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<div class="card">
+  <h2>上一版培训证科目 <span class="muted">（来源侧，老行原样保留）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>上一版培训证编号</th><th>上一版专业</th><th>可选目标专业</th>
+          <th>已换出的目标（批次）</th><th>转换批次</th><th>转换时间</th><th>状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for chain in legacy_rows %}
+        <tr>
+          <td>{{ chain.legacy.prev_cert_no }}</td>
+          <td>{{ chain.legacy.legacy_major|default:chain.legacy.kmm }}</td>
+          <td>{{ chain.targets|join:"、" }}</td>
+          <td>
+            {% for row in chain.derived %}
+            {{ row.kmm }}{% if row.converted_batch %}（{{ row.converted_batch.batch_no }}）{% endif %}{% if not forloop.last %}、{% endif %}
+            {% empty %}—{% endfor %}
+          </td>
+          <td>{{ chain.converted_batch.batch_no|default:"—" }}</td>
+          <td>{{ chain.converted_at|date:"Y-m-d H:i"|default:"—" }}</td>
+          <td>
+            {% if chain.deprecated %}
+            <span class="badge badge-pending">新标准已取消，不换证</span>
+            {% elif chain.converted %}
+            <span class="badge badge-success">{{ chain.derived|length }}/{{ chain.targets|length }} 已转换</span>
+            {% else %}
+            <span class="badge badge-pending">未转换</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>没有上一版培训证科目</strong>
+              <p>这张证书是当代证书（首次发证），不存在老科目行。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 
   {% if can_revoke %}
-  <form class="inline-form" method="post" action="{% url 'enrollment:cert-revoke' cert.hgz_no %}" style="margin-top:16px">
+  <form class="toolbar" method="post" action="{% url 'enrollment:cert-revoke' cert.hgz_no %}" style="margin-top:14px">
     {% csrf_token %}
-    <div class="field" style="min-width:140px">
+    <div class="field" style="min-width:150px">
       <label>撤证类别（可多选）</label>
       <div class="row-actions">
         <label><input type="checkbox" name="category" value="A"> A 类</label>
         <label><input type="checkbox" name="category" value="B"> B 类</label>
       </div>
     </div>
-    <div class="field" style="min-width:220px">
+    <div class="field" style="min-width:240px">
       <label>撤证原因（写进变更记录与审计）</label>
       <input name="reason" maxlength="120" placeholder="例：实操抽查不合格">
     </div>
     <button class="btn btn-danger" type="submit">撤证并删除 PDF</button>
   </form>
-  <div class="muted">
+  <div class="notice notice-danger">
     撤证只影响勾选的类别；对象存储上的证书 PDF 立即删除，变更记录类型按宜搭既有选项记「收回」。
     下次调用对外接口时会按剩余科目重新生成 PDF。
   </div>
@@ -124,42 +148,60 @@
 
 <div class="card">
   <h2>变更记录</h2>
-  <table>
-    <thead><tr><th>变更日期</th><th>类型</th><th>变更内容</th><th>科目</th><th>继续教育专业</th><th>记录人</th></tr></thead>
-    <tbody>
-      {% for change in changes %}
-      <tr>
-        <td>{{ change.change_date|date:"Y-m-d" }}</td>
-        <td>{{ change.get_change_type_display }}</td>
-        <td>{{ change.content|default:"—" }}</td>
-        <td>{{ change.subjects|default:"—" }}</td>
-        <td>{{ change.edu_major|default:"—" }}</td>
-        <td>{{ change.created_by.username|default:"系统" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" class="muted">还没有变更记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>变更日期</th><th>类型</th><th>变更内容</th><th>科目</th><th>继续教育专业</th><th>记录人</th></tr></thead>
+      <tbody>
+        {% for change in changes %}
+        <tr>
+          <td>{{ change.change_date|date:"Y-m-d" }}</td>
+          <td>{{ change.get_change_type_display }}</td>
+          <td>{{ change.content|default:"—" }}</td>
+          <td>{{ change.subjects|default:"—" }}</td>
+          <td>{{ change.edu_major|default:"—" }}</td>
+          <td>{{ change.created_by.username|default:"系统" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-inline">
+              <strong>还没有变更记录</strong>
+              <p>换证、增科、撤证、机构变更都会写一条变更记录。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>操作审计</h2>
-  <table>
-    <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
-    <tbody>
-      {% for audit in audits %}
-      <tr>
-        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
-        <td>{{ audit.actor_name|default:"—" }}</td>
-        <td>{{ audit.get_action_display }}</td>
-        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
-        <td>{{ audit.basis|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="5" class="muted">还没有操作记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
+      <tbody>
+        {% for audit in audits %}
+        <tr>
+          <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+          <td>{{ audit.actor_name|default:"—" }}</td>
+          <td>{{ audit.get_action_display }}</td>
+          <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+          <td>{{ audit.basis|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5">
+            <div class="empty-inline">
+              <strong>还没有操作记录</strong>
+              <p>取号、预发证、发证、换证、撤证都会写一条审计。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

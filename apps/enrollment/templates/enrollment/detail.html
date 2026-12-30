@@ -2,13 +2,20 @@
 {% block title %}报名详情{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ pxbm.xm }} · {{ pxbm.kmm }}</h2>
-      <div class="muted">{{ pxbm.dwm }}｜批次 {{ pxbm.yyyy }}-{{ pxbm.djc }}｜报名时间 {{ pxbm.addt|date:"Y-m-d H:i"|default:"—" }}</div>
+      <h2>{{ pxbm.xm }} · {{ pxbm.kmm }}</h2>
+      <p class="page-sub">{{ pxbm.dwm }}｜批次 {{ pxbm.yyyy }}-{{ pxbm.djc }}｜报名时间 {{ pxbm.addt|date:"Y-m-d H:i"|default:"—" }}</p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <span class="badge badge-{{ application.state }}">{{ application.get_state_display }}</span>
+      {% if can_edit %}
+      <a class="btn btn-primary" href="{% url 'enrollment:edit' application.id %}">修改报名信息</a>
+      <form method="post" action="{% url 'enrollment:submit' application.id %}">
+        {% csrf_token %}
+        <button class="btn btn-ghost" type="submit">提交审核</button>
+      </form>
+      {% endif %}
       <a class="btn btn-ghost" href="{{ back_url }}">返回列表</a>
     </div>
   </div>
@@ -16,33 +23,28 @@
 
 <div class="card">
   <h2>报名信息</h2>
-  <dl class="kv">
-    <dt>姓名</dt><dd>{{ pxbm.xm }}</dd>
-    <dt>性别</dt><dd>{{ pxbm.xb }}</dd>
-    <dt>身份证</dt><dd>{{ pxbm.sfzhm }}</dd>
-    <dt>报名年龄</dt><dd>{{ pxbm.age2|default:"—" }}</dd>
-    <dt>单位</dt><dd>{{ pxbm.dwm }}（{{ pxbm.dwid }}）</dd>
-    <dt>地区</dt><dd>{{ pxbm.area_name|default:pxbm.area_code|default:"—" }}</dd>
-    <dt>科目</dt><dd>{{ pxbm.kmm }}（{{ pxbm.km_code }}）</dd>
-    <dt>学历 / 职称</dt><dd>{{ pxbm.xl|default:"—" }} / {{ pxbm.zc|default:"—" }}</dd>
-    <dt>专业</dt><dd>{{ pxbm.zy|default:"—" }}</dd>
-    <dt>住宿</dt><dd>{% if pxbm.is_zs == "1" %}是{% else %}否{% endif %}</dd>
-    <dt>备注</dt><dd>{{ pxbm.bz|default:"—" }}</dd>
-    <dt>老表 zt</dt><dd>{{ pxbm.get_zt_display }}（{{ pxbm.zt }}）</dd>
-    <dt>公示状态</dt><dd>{{ application.get_publicity_state_display }}{% if application.publicity_batch %}（{{ application.publicity_batch }}）{% endif %}</dd>
-    <dt>培训阶段</dt><dd><span class="badge">{{ application.get_stage_display }}</span>{% if class_obj %}　班级：{% if association %}<a href="{% url 'enrollment:class-detail' class_obj.id %}">{{ class_obj.name }}</a>{% else %}{{ class_obj.name }}{% endif %}{% endif %}</dd>
-    <dt>发证状态</dt><dd>{{ application.get_cert_state_display }}{% if application.cert_no %}（{{ application.cert_no }}）{% endif %} <span class="muted">证号生成为 M5</span></dd>
-    <dt>退回次数</dt><dd>{{ application.return_count }}</dd>
-  </dl>
-  {% if can_edit %}
-  <div class="row-actions" style="margin-top:14px">
-    <a class="btn btn-ghost" href="{% url 'enrollment:edit' application.id %}">修改报名信息</a>
-    <form method="post" action="{% url 'enrollment:submit' application.id %}">
-      {% csrf_token %}
-      <button class="btn btn-primary" type="submit">提交审核</button>
-    </form>
+  <div class="detail-cols">
+    <dl class="kv">
+      <dt>姓名</dt><dd>{{ pxbm.xm }}</dd>
+      <dt>性别</dt><dd>{{ pxbm.xb }}</dd>
+      <dt>身份证</dt><dd>{{ pxbm.sfzhm }}</dd>
+      <dt>报名年龄</dt><dd>{{ pxbm.age2|default:"—" }}</dd>
+      <dt>单位</dt><dd>{{ pxbm.dwm }}（{{ pxbm.dwid }}）</dd>
+      <dt>地区</dt><dd>{{ pxbm.area_name|default:pxbm.area_code|default:"—" }}</dd>
+      <dt>科目</dt><dd>{{ pxbm.kmm }}（{{ pxbm.km_code }}）</dd>
+      <dt>学历 / 职称</dt><dd>{{ pxbm.xl|default:"—" }} / {{ pxbm.zc|default:"—" }}</dd>
+    </dl>
+    <dl class="kv">
+      <dt>专业</dt><dd>{{ pxbm.zy|default:"—" }}</dd>
+      <dt>住宿</dt><dd>{% if pxbm.is_zs == "1" %}是{% else %}否{% endif %}</dd>
+      <dt>备注</dt><dd>{{ pxbm.bz|default:"—" }}</dd>
+      <dt>老表 zt</dt><dd>{{ pxbm.get_zt_display }}（{{ pxbm.zt }}）</dd>
+      <dt>公示状态</dt><dd>{{ application.get_publicity_state_display }}{% if application.publicity_batch %}（{{ application.publicity_batch }}）{% endif %}</dd>
+      <dt>培训阶段</dt><dd><span class="badge">{{ application.get_stage_display }}</span>{% if class_obj %}　班级：{% if association %}<a href="{% url 'enrollment:class-detail' class_obj.id %}">{{ class_obj.name }}</a>{% else %}{{ class_obj.name }}{% endif %}{% endif %}</dd>
+      <dt>发证状态</dt><dd>{{ application.get_cert_state_display }}{% if application.cert_no %}（{{ application.cert_no }}）{% endif %} <span class="muted">证号生成为 M5</span></dd>
+      <dt>退回次数</dt><dd>{{ application.return_count }}</dd>
+    </dl>
   </div>
-  {% endif %}
 </div>
 
 <div class="card">
@@ -56,13 +58,16 @@
       </div>
     </div>
   {% else %}
-    <div class="muted">尚未上传照片。</div>
+    <div class="empty" style="padding:18px">
+      <strong>还没有报名照片</strong>
+      <p>报名照片用于证书打印，需为本人近照（jpg / png）。{% if can_edit %}在下方选择文件即可上传。{% endif %}</p>
+    </div>
   {% endif %}
 
   {% if association and photo and photo.zt == "0" and application.state == "submitted" %}
-  <form class="inline-form" method="post" action="{% url 'enrollment:review-photo-decide' application.id %}" style="margin-top:12px">
+  <form class="toolbar" method="post" action="{% url 'enrollment:review-photo-decide' application.id %}" style="margin-top:12px">
     {% csrf_token %}
-    <div class="field" style="flex:1;min-width:220px">
+    <div class="field" style="flex:1;min-width:240px">
       <label>照片审核意见（不通过必填）</label>
       <input name="reason" maxlength="200">
     </div>
@@ -72,48 +77,57 @@
   {% endif %}
 
   {% if can_edit %}
-  <form class="inline-form" method="post" action="{% url 'enrollment:photo-upload' application.id %}" enctype="multipart/form-data" style="margin-top:12px">
+  <form class="toolbar" method="post" action="{% url 'enrollment:photo-upload' application.id %}" enctype="multipart/form-data" style="margin-top:12px">
     {% csrf_token %}
-    <div class="field" style="flex:1;min-width:220px">
-      <label>选择照片文件（jpg/png）</label>
+    <div class="field" style="flex:1;min-width:240px">
+      <label>选择照片文件（jpg / png）</label>
       <input type="file" name="photo" accept="image/*" required>
     </div>
-    <button class="btn btn-ghost" type="submit">上传/更换照片</button>
+    <button class="btn btn-ghost" type="submit">上传 / 更换照片</button>
   </form>
   {% endif %}
 </div>
 
 <div class="card">
-  <h2>报名材料</h2>
-  <table>
-    <thead><tr><th>类型</th><th>文件</th><th>大小</th><th>状态</th><th>上传时间</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for material in materials %}
-      <tr>
-        <td>{{ material.get_kind_display }}</td>
-        <td><a href="{% url 'enrollment:material-file' application.id material.id %}">{{ material.file_name }}</a></td>
-        <td>{{ material.byte_size }} B</td>
-        <td><span class="badge">{{ material.get_state_display }}</span></td>
-        <td>{{ material.uploaded_at|date:"Y-m-d H:i" }}</td>
-        <td>
-          {% if association and material.state == "pending" and application.state == "submitted" %}
-          <form class="row-actions" method="post" action="{% url 'enrollment:review-material-decide' application.id material.id %}">
-            {% csrf_token %}
-            <input name="reason" placeholder="不通过理由" maxlength="200" style="height:26px;border:1px solid #e5e7eb;border-radius:6px;padding:0 8px">
-            <button class="btn btn-primary btn-sm" name="decision" value="pass">通过</button>
-            <button class="btn btn-danger btn-sm" name="decision" value="reject">不通过</button>
-          </form>
-          {% else %}—{% endif %}
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" class="muted">还没有材料。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>报名材料 <span class="muted">共 {{ materials|length }} 份</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>类型</th><th>文件</th><th>大小</th><th>状态</th><th>上传时间</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for material in materials %}
+        <tr>
+          <td>{{ material.get_kind_display }}</td>
+          <td><a href="{% url 'enrollment:material-file' application.id material.id %}">{{ material.file_name }}</a></td>
+          <td>{{ material.byte_size }} B</td>
+          <td><span class="badge">{{ material.get_state_display }}</span></td>
+          <td>{{ material.uploaded_at|date:"Y-m-d H:i" }}</td>
+          <td>
+            {% if association and material.state == "pending" and application.state == "submitted" %}
+            <form class="row-actions" method="post" action="{% url 'enrollment:review-material-decide' application.id material.id %}">
+              {% csrf_token %}
+              <input class="input-sm w-150" name="reason" placeholder="不通过理由" maxlength="200">
+              <button class="btn btn-primary btn-sm" name="decision" value="pass">通过</button>
+              <button class="btn btn-danger btn-sm" name="decision" value="reject">不通过</button>
+            </form>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-inline">
+              <strong>还没有材料</strong>
+              <p>学历、职称、工作证明等材料按类型逐份上传，协会审核时可逐份通过或不通过。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 
   {% if can_edit %}
-  <form class="inline-form" method="post" action="{% url 'enrollment:material-upload' application.id %}" enctype="multipart/form-data" style="margin-top:14px">
+  <form class="toolbar" method="post" action="{% url 'enrollment:material-upload' application.id %}" enctype="multipart/form-data" style="margin-top:14px">
     {% csrf_token %}
     <div class="field">
       <label>材料类型</label>
@@ -153,73 +167,100 @@
       <button class="btn btn-primary" name="decision" value="approve">核定通过</button>
       <button class="btn btn-danger" name="decision" value="return">退回整改</button>
     </div>
-    <div class="muted" style="margin-top:8px">通过前需先审完照片与全部材料；退回后机构可修改再提交。</div>
+    <div class="notice">通过前需先审完照片与全部材料；退回后机构可修改再提交。</div>
   </form>
 </div>
 {% endif %}
 
 <div class="card">
   <h2>考试成绩 <span class="muted">（老表 ksgl_kscj_pxz，结论只有合格/不合格；缺考另行标注）</span></h2>
-  <table>
-    <thead><tr><th>年度次</th><th>科目</th><th>成绩</th><th>结论</th><th>归类</th><th>考场</th><th>录入时间</th></tr></thead>
-    <tbody>
-      {% for score in scores %}
-      <tr>
-        <td>{{ score.yyyy }}-{{ score.djc }}</td>
-        <td>{{ score.kmm }}</td>
-        <td>{{ score.cj|floatformat:"-2" }}</td>
-        <td>{{ score.result }}</td>
-        <td>{{ score.ty }}</td>
-        <td>{{ score.kscc_id|default:"—" }}</td>
-        <td>{{ score.addt|date:"Y-m-d H:i"|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有成绩记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>年度次</th><th>科目</th><th>成绩</th><th>结论</th><th>归类</th><th>考场</th><th>录入时间</th></tr></thead>
+      <tbody>
+        {% for score in scores %}
+        <tr>
+          <td>{{ score.yyyy }}-{{ score.djc }}</td>
+          <td>{{ score.kmm }}</td>
+          <td>{{ score.cj|floatformat:"-2" }}</td>
+          <td>{{ score.result }}</td>
+          <td>{{ score.ty }}</td>
+          <td>{{ score.kscc_id|default:"—" }}</td>
+          <td>{{ score.addt|date:"Y-m-d H:i"|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有成绩记录</strong>
+              <p>编入培训班级并登记培训情况后，协会在「考试计划」里录成绩。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>审核记录</h2>
-  <table>
-    <thead><tr><th>时间</th><th>对象</th><th>结论</th><th>理由</th><th>依据</th><th>审核人</th></tr></thead>
-    <tbody>
-      {% for review in reviews %}
-      <tr>
-        <td>{{ review.reviewed_at|date:"Y-m-d H:i" }}</td>
-        <td>{{ review.get_target_type_display }}{% if review.material %}（{{ review.material.file_name }}）{% endif %}</td>
-        <td>{{ review.get_decision_display }}</td>
-        <td>{{ review.reason|default:"—" }}</td>
-        <td>{{ review.basis|default:"—" }}</td>
-        <td>{{ review.reviewer.username|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" class="muted">还没有审核记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>对象</th><th>结论</th><th>理由</th><th>依据</th><th>审核人</th></tr></thead>
+      <tbody>
+        {% for review in reviews %}
+        <tr>
+          <td>{{ review.reviewed_at|date:"Y-m-d H:i" }}</td>
+          <td>{{ review.get_target_type_display }}{% if review.material %}（{{ review.material.file_name }}）{% endif %}</td>
+          <td>{{ review.get_decision_display }}</td>
+          <td>{{ review.reason|default:"—" }}</td>
+          <td>{{ review.basis|default:"—" }}</td>
+          <td>{{ review.reviewer.username|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-inline">
+              <strong>还没有审核记录</strong>
+              <p>照片、材料与报名单的每条结论都会记在这里，包含结论、理由与依据。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>操作审计 <span class="muted">（谁、何时、依据什么、状态从哪到哪）</span></h2>
-  <table>
-    <thead><tr><th>时间</th><th>操作人</th><th>单位</th><th>动作</th><th>对象</th><th>状态变化</th><th>依据</th></tr></thead>
-    <tbody>
-      {% for audit in audits %}
-      <tr>
-        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
-        <td>{{ audit.actor_name|default:"—" }}</td>
-        <td>{{ audit.actor_unit|default:"—" }}</td>
-        <td>{{ audit.get_action_display }}</td>
-        <td>{{ audit.get_object_type_display }}</td>
-        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
-        <td>{{ audit.basis|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有操作记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>操作人</th><th>单位</th><th>动作</th><th>对象</th><th>状态变化</th><th>依据</th></tr></thead>
+      <tbody>
+        {% for audit in audits %}
+        <tr>
+          <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+          <td>{{ audit.actor_name|default:"—" }}</td>
+          <td>{{ audit.actor_unit|default:"—" }}</td>
+          <td>{{ audit.get_action_display }}</td>
+          <td>{{ audit.get_object_type_display }}</td>
+          <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+          <td>{{ audit.basis|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有操作记录</strong>
+              <p>创建、提交、审核、编班等动作都会写一条审计。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

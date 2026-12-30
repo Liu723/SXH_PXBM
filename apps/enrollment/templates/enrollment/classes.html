@@ -2,12 +2,14 @@
 {% block title %}培训班级{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">培训计划与编班</h2>
-      <div class="muted">班级落老表 <code>pxbm_class</code>（科目、期次、人数、时间、地点）；编班回填 <code>pxbm.class_id</code> 并重算班级人数。</div>
+      <h2>培训计划与编班</h2>
+      <p class="page-sub">班级落老表 <code>pxbm_class</code>（科目、期次、人数、时间、地点）；编班回填 <code>pxbm.class_id</code> 并重算班级人数。</p>
     </div>
-    <a class="btn btn-ghost" href="{% url 'enrollment:exam-list' %}">考试计划</a>
+    <div class="page-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:exam-list' %}">考试计划</a>
+    </div>
   </div>
 </div>
 
@@ -29,7 +31,7 @@
       </div>
       {% for field in form %}
       <div class="field">
-        <label>{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+        <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}<span class="req">*</span>{% endif %}</label>
         {{ field }}
         {% if field.errors %}<span class="err">{{ field.errors|join:"；" }}</span>{% endif %}
       </div>
@@ -42,23 +44,33 @@
 </div>
 
 <div class="card">
-  <table>
-    <thead><tr><th>班级名称</th><th>科目</th><th>期次</th><th>人数</th><th>培训时间</th><th>地点</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.name }}</td>
-        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
-        <td>{{ row.djq }}</td>
-        <td>{{ row.u_n|default:0 }}</td>
-        <td>{{ row.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ row.t2|date:"Y-m-d H:i"|default:"—" }}</td>
-        <td>{{ row.pxdd|default:"—" }}</td>
-        <td><a href="{% url 'enrollment:class-detail' row.id %}">编班</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有班级。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>班级列表 <span class="muted">共 {{ rows|length }} 个</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>班级名称</th><th>科目</th><th>期次</th><th>人数</th><th>培训时间</th><th>地点</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.name }}</td>
+          <td>{{ row.kmm }}<span class="muted">（{{ row.km_code }}）</span></td>
+          <td>{{ row.djq }}</td>
+          <td>{{ row.u_n|default:0 }}</td>
+          <td>{{ row.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ row.t2|date:"Y-m-d H:i"|default:"—" }}</td>
+          <td>{{ row.pxdd|default:"—" }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:class-detail' row.id %}">编班</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有培训班级</strong>
+              <p>先在上方按「批次 + 科目」建班，再把审核通过的人员编入班级。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

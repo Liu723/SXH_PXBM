@@ -2,40 +2,57 @@
 {% block title %}我的报名{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">我的报名</h2>
-      <div class="muted">{{ unit.dwm }}（{{ unit.dwid }}）｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}</div>
+      <h2>我的报名</h2>
+      <p class="page-sub">
+        {{ unit.dwm }}（{{ unit.dwid }}）｜地区：{{ unit.area_name|default:unit.area_code|default:"—" }}
+      </p>
     </div>
-    <a class="btn btn-primary" href="{% url 'enrollment:create' %}">新建报名</a>
+    <div class="page-actions">
+      <a class="btn btn-primary" href="{% url 'enrollment:create' %}">新建报名</a>
+    </div>
   </div>
 </div>
 
 <div class="card">
-  <table>
-    <thead>
-      <tr>
-        <th>姓名</th><th>身份证</th><th>科目</th><th>批次</th><th>状态</th><th>培训阶段</th>
-        <th>退回次数</th><th>提交时间</th><th>操作</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.pxbm.xm }}</td>
-        <td>{{ row.pxbm.sfzhm }}</td>
-        <td>{{ row.pxbm.kmm }}（{{ row.pxbm.km_code }}）</td>
-        <td>{{ row.pxbm.yyyy }}-{{ row.pxbm.djc }}</td>
-        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
-        <td>{{ row.get_stage_display }}</td>
-        <td>{{ row.return_count }}</td>
-        <td>{{ row.submitted_at|date:"Y-m-d H:i"|default:"—" }}</td>
-        <td><a href="{% url 'enrollment:detail' row.id %}">查看</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="9" class="muted">还没有报名记录，点右上角「新建报名」开始填报。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>报名记录 <span class="muted">共 {{ rows|length }} 条</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>姓名</th><th>身份证</th><th>科目</th><th>批次</th><th>状态</th><th>培训阶段</th>
+          <th>退回次数</th><th>提交时间</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.pxbm.xm }}</td>
+          <td>{{ row.pxbm.sfzhm }}</td>
+          <td>{{ row.pxbm.kmm }}<span class="muted">（{{ row.pxbm.km_code }}）</span></td>
+          <td>{{ row.pxbm.yyyy }}-{{ row.pxbm.djc }}</td>
+          <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+          <td>{{ row.get_stage_display }}</td>
+          <td>{{ row.return_count }}</td>
+          <td>{{ row.submitted_at|date:"Y-m-d H:i"|default:"—" }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:detail' row.id %}">查看</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="9">
+            <div class="empty-inline">
+              <strong>还没有报名记录</strong>
+              <p>报名按「批次 + 科目」逐人填报，保存草稿 → 上传照片 → 提交审核。</p>
+              <div class="page-actions">
+                <a class="btn btn-primary btn-sm" href="{% url 'enrollment:create' %}">新建报名</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

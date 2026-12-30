@@ -90,6 +90,8 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                # 顶栏角色兜底：视图没传 association 时按账号角色判断
+                "apps.enrollment.context_processors.enrollment_role",
             ],
         },
     },

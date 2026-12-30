@@ -2,15 +2,15 @@
 {% block title %}实操待补考{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">实操待补考清单</h2>
-      <div class="muted">
+      <h2>实操待补考清单</h2>
+      <p class="page-sub">
         口径：协会已确认、结果不是「通过」，且同科目同类别还没有通过记录。
         {% if association %}协会视角，全部单位。{% else %}只显示本单位人员。{% endif %}
-      </div>
+      </p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       {% if association %}
       <a class="btn btn-ghost" href="{% url 'enrollment:op-review' %}">实操确认台</a>
       {% else %}
@@ -21,28 +21,43 @@
 </div>
 
 <div class="card">
-  <table>
-    <thead>
-      <tr><th>姓名</th><th>身份证</th><th>单位</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>考核日期</th></tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.xm }}</td>
-        <td>{{ row.sfzhm }}</td>
-        <td>{{ row.dwm }}</td>
-        <td>{{ row.kmm }}（{{ row.km_code }}）</td>
-        <td>{{ row.category }}</td>
-        <td>{{ row.get_attempt_display }}</td>
-        <td><span class="badge badge-returned">{{ row.get_result_display }}</span></td>
-        <td>{{ row.exam_date|date:"Y-m-d"|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">没有待补考人员。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <div class="muted" style="margin-top:10px">
+  <h2>待补考人员 <span class="muted">共 {{ rows|length }} 人</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>姓名</th><th>身份证</th><th>单位</th><th>科目</th><th>类别</th><th>轮次</th><th>结果</th><th>考核日期</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.xm }}</td>
+          <td>{{ row.sfzhm }}</td>
+          <td>{{ row.dwm }}</td>
+          <td>{{ row.kmm }}<span class="muted">（{{ row.km_code }}）</span></td>
+          <td>{{ row.category }}</td>
+          <td>{{ row.get_attempt_display }}</td>
+          <td><span class="badge badge-returned">{{ row.get_result_display }}</span></td>
+          <td>{{ row.exam_date|date:"Y-m-d"|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>没有待补考人员</strong>
+              <p>协会确认过的成绩里没有「未通过」记录，说明当前没有需要补考的人员。</p>
+              {% if not association %}
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:op-scores' %}">去录入实操成绩</a>
+              </div>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="notice">
     补考成绩仍由机构在「实操成绩」页按「补考」轮次录入；补考通过后本清单自动少一行，已发证的科目由省协会在「待撤证」页按类别撤证。
   </div>
 </div>

@@ -5,43 +5,86 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>证书查验 · {{ cert.hgz_no }}</title>
   <style>
-    :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --brand:#1f3a5f; --ok:#0f766e; --danger:#b91c1c; }
-    * { box-sizing: border-box; }
+    :root { --ink:#1f2937; --ink-2:#374151; --muted:#6b7280; --line:#e5e7eb; --line-2:#f1f3f5;
+      --brand:#1f3a5f; --brand-soft:#eef2f7;
+      --ok:#0f766e; --ok-soft:#ecfdf5; --ok-line:#a7f3d0;
+      --warn:#b45309; --warn-soft:#fffbeb; --warn-line:#fcd34d;
+      --danger:#b91c1c; --danger-soft:#fef2f2; --danger-line:#fecaca; }
+    * { box-sizing:border-box; }
     body { margin:0; background:#f6f7f9; color:var(--ink);
       font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
-    .wrap { max-width: 760px; margin: 24px auto 48px; padding: 0 16px; }
-    .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:18px; margin-bottom:14px; }
-    h1 { font-size:18px; margin:0 0 4px; }
-    h2 { font-size:14px; margin:0 0 10px; color:var(--brand); }
-    .muted { color:var(--muted); font-size:12px; }
-    .kv { display:grid; grid-template-columns:96px 1fr; gap:6px 12px; font-size:13px; margin:0; }
+    .wrap { max-width:760px; margin:20px auto 44px; padding:0 16px; }
+    .brandbar { background:var(--brand); color:#fff; border-radius:8px 8px 0 0;
+      padding:14px 18px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .brandbar b { font-size:15px; font-weight:600; }
+    .brandbar span { font-size:12px; color:#c7d7e8; }
+    .card { background:#fff; border:1px solid var(--line); border-top:0; padding:18px; }
+    .card:last-of-type { border-radius:0 0 8px 8px; }
+    .card + .card { border-top:1px solid var(--line); }
+    h2 { font-size:14px; font-weight:600; margin:0 0 10px; }
+    h2::before { content:""; display:inline-block; width:3px; height:12px; background:var(--brand);
+      opacity:.65; border-radius:2px; margin-right:7px; vertical-align:-1px; }
+    .hero { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+    .hero .name { font-size:20px; font-weight:600; line-height:1.3; }
+    .hero .no { font-size:12.5px; color:var(--muted); margin-top:3px;
+      font-family:ui-monospace,Consolas,monospace; }
+    .result { border-radius:6px; padding:10px 14px; font-size:13px; margin-bottom:14px;
+      background:var(--ok-soft); border-left:3px solid var(--ok); color:var(--ok); }
+    .result.is-bad { background:var(--danger-soft); border-left-color:var(--danger); color:var(--danger); }
+    .result.is-warn { background:var(--warn-soft); border-left-color:var(--warn-line); color:#92400e; }
+    .kv { display:grid; grid-template-columns:88px 1fr; gap:7px 14px; font-size:13px; margin:0; }
     .kv dt { color:var(--muted); }
-    .kv dd { margin:0; }
+    .kv dd { margin:0; font-variant-numeric:tabular-nums; }
+    .table-wrap { overflow:auto; border:1px solid var(--line); border-radius:6px; }
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th { text-align:left; color:var(--muted); font-weight:600; background:#f9fafb;
       padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
-    td { padding:8px 10px; border-bottom:1px solid #f1f3f5; vertical-align:top; }
-    .badge { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px;
-      border:1px solid var(--line); }
-    .badge-valid, .badge-issued { color:var(--ok); border-color:#a7f3d0; background:#ecfdf5; }
-    .badge-pre_issued { color:#b45309; border-color:#fcd34d; background:#fffbeb; }
-    .badge-revoked { color:var(--danger); border-color:#fecaca; background:#fef2f2; }
-    .preview { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size:12px;
+    td { padding:8px 10px; border-bottom:1px solid var(--line-2); vertical-align:top;
+      font-variant-numeric:tabular-nums; }
+    tr:last-child td { border-bottom:0; }
+    .badge { display:inline-block; font-size:12px; line-height:18px; padding:0 8px;
+      border-radius:9px; border:1px solid var(--line); background:#fff; white-space:nowrap; }
+    .badge-valid, .badge-issued { color:var(--ok); border-color:var(--ok-line); background:var(--ok-soft); }
+    .badge-pre_issued { color:var(--warn); border-color:var(--warn-line); background:var(--warn-soft); }
+    .badge-revoked { color:var(--danger); border-color:var(--danger-line); background:var(--danger-soft); }
+    .muted { color:var(--muted); font-size:12px; }
+    .empty-inline { text-align:center; padding:14px 8px; color:var(--muted); font-size:12.5px; }
+    .preview { font-family:ui-monospace,Consolas,"Courier New",monospace; font-size:12px;
       color:#374151; word-break:break-all; }
+    details { margin-top:10px; }
+    summary { cursor:pointer; }
+    .foot { text-align:center; color:var(--muted); font-size:12px; margin-top:14px; line-height:1.7; }
+    @media (max-width:600px) {
+      .wrap { margin:12px auto 28px; padding:0 10px; }
+      .card { padding:14px; }
+      .kv { grid-template-columns:80px 1fr; }
+      table { font-size:12.5px; }
+    }
   </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="brandbar">
+    <b>浙江省质量检验检测人员证书查验</b>
+    <span>扫码 / 输入合格证编号均可查询</span>
+  </div>
+
   <div class="card">
-    <h1>浙江省质量检验检测人员证书</h1>
-    <div class="muted">证书查验页：与纸质证书二维码指向同一份数据</div>
-    <dl class="kv" style="margin-top:12px">
-      <dt>姓名</dt><dd>{{ cert.xm }}</dd>
+    {# 查验结论：状态一眼可见，与台账口径一致 #}
+    <div class="result{% if cert.state == "revoked" %} is-bad{% elif cert.state != "valid" %} is-warn{% endif %}">
+      查验结果：本证书当前状态为「{{ cert.get_state_display }}」，以下信息与纸质证书二维码指向同一份数据。
+    </div>
+    <div class="hero">
+      <div>
+        <div class="name">{{ cert.xm }}</div>
+        <div class="no">合格证编号 {{ cert.hgz_no }}</div>
+      </div>
+      <span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span>
+    </div>
+    <dl class="kv" style="margin-top:14px">
       <dt>身份证号</dt><dd>{{ masked_id }}</dd>
-      <dt>合格证编号</dt><dd>{{ cert.hgz_no }}</dd>
       <dt>证书编号</dt><dd>{{ cert.cert_no|default:"—" }}</dd>
       <dt>从业单位</dt><dd>{{ company }}</dd>
-      <dt>证书状态</dt><dd><span class="badge badge-{{ cert.state }}">{{ cert.get_state_display }}</span></dd>
       <dt>首次发证</dt><dd>{{ cert.first_issued_at|date:"Y-m-d"|default:"—" }}</dd>
       <dt>换证次数</dt><dd>{{ cert.renew_count }}</dd>
     </dl>
@@ -49,102 +92,112 @@
 
   <div class="card">
     <h2>专业类别记录</h2>
-    <table>
-      <thead><tr><th>专业类别</th><th>发证日期</th><th>发证类型</th><th>实操考核</th><th>证书状态</th></tr></thead>
-      <tbody>
-        {% for subject in subjects %}
-        <tr>
-          <td>{{ subject.kmm }}（{{ subject.category }} 类）</td>
-          <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
-          <td>{{ subject.get_source_display }}</td>
-          <td>{{ subject.practical_result|default:"—" }}</td>
-          <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="5" class="muted">暂无有效专业类别。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>专业类别</th><th>发证日期</th><th>发证类型</th><th>实操考核</th><th>证书状态</th></tr></thead>
+        <tbody>
+          {% for subject in subjects %}
+          <tr>
+            <td>{{ subject.kmm }}（{{ subject.category }} 类）</td>
+            <td>{{ subject.issued_at|date:"Y-m-d"|default:"—" }}</td>
+            <td>{{ subject.get_source_display }}</td>
+            <td>{{ subject.practical_result|default:"—" }}</td>
+            <td><span class="badge badge-{{ subject.state }}">{{ subject.get_state_display }}</span></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5"><div class="empty-inline">暂无有效专业类别。</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 
   {# 机构名称变更 / 人员流动 #}
   <div class="card">
     <h2>机构变更记录</h2>
-    <table>
-      <thead><tr><th>变更日期</th><th>变更类型</th><th>原机构</th><th>变更机构</th></tr></thead>
-      <tbody>
-        {% for row in institution_records %}
-        <tr>
-          <td>{{ row.date }}</td>
-          <td>{{ row.type }}</td>
-          <td>{{ row.original|default:"—" }}</td>
-          <td>{{ row.current|default:"—" }}</td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="4" class="muted">暂无机构变更记录。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>变更日期</th><th>变更类型</th><th>原机构</th><th>变更机构</th></tr></thead>
+        <tbody>
+          {% for row in institution_records %}
+          <tr>
+            <td>{{ row.date }}</td>
+            <td>{{ row.type }}</td>
+            <td>{{ row.original|default:"—" }}</td>
+            <td>{{ row.current|default:"—" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="4"><div class="empty-inline">暂无机构变更记录。</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 
   {# 从业场所变更 #}
   <div class="card">
     <h2>从业场所变更记录</h2>
-    <table>
-      <thead><tr><th>变更日期</th><th>变更类型</th><th>原场所</th><th>变更场所</th></tr></thead>
-      <tbody>
-        {% for row in place_records %}
-        <tr>
-          <td>{{ row.date }}</td>
-          <td>{{ row.type }}</td>
-          <td>{{ row.original|default:"—" }}</td>
-          <td>{{ row.current|default:"—" }}</td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="4" class="muted">暂无从业场所变更记录。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>变更日期</th><th>变更类型</th><th>原场所</th><th>变更场所</th></tr></thead>
+        <tbody>
+          {% for row in place_records %}
+          <tr>
+            <td>{{ row.date }}</td>
+            <td>{{ row.type }}</td>
+            <td>{{ row.original|default:"—" }}</td>
+            <td>{{ row.current|default:"—" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="4"><div class="empty-inline">暂无从业场所变更记录。</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 
   {# 继续教育 #}
   <div class="card">
     <h2>继续教育记录</h2>
-    <table>
-      <thead><tr><th>变更日期</th><th>继续教育专业</th><th>学分</th></tr></thead>
-      <tbody>
-        {% for row in next_education_records %}
-        <tr>
-          <td>{{ row.date }}</td>
-          <td>{{ row.content|default:"—" }}</td>
-          <td>{{ row.credit|default:"—" }}</td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="3" class="muted">暂无继续教育记录。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>变更日期</th><th>继续教育专业</th><th>学分</th></tr></thead>
+        <tbody>
+          {% for row in next_education_records %}
+          <tr>
+            <td>{{ row.date }}</td>
+            <td>{{ row.content|default:"—" }}</td>
+            <td>{{ row.credit|default:"—" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3"><div class="empty-inline">暂无继续教育记录。</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 
   {# 全量变更记录「预览」（18 种类型都在这，其余类型只出现在这里） #}
   <div class="card">
     <h2>变更记录预览</h2>
-    <table>
-      <thead><tr><th>变更日期</th><th>变更类型</th><th>变更内容</th></tr></thead>
-      <tbody>
-        {% for row in modify_records %}
-        <tr>
-          <td>{{ row.date|default:"—" }}</td>
-          <td>{{ row.type }}</td>
-          <td>{{ row.content|default:"—" }}</td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="3" class="muted">暂无变更记录。</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>变更日期</th><th>变更类型</th><th>变更内容</th></tr></thead>
+        <tbody>
+          {% for row in modify_records %}
+          <tr>
+            <td>{{ row.date|default:"—" }}</td>
+            <td>{{ row.type }}</td>
+            <td>{{ row.content|default:"—" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3"><div class="empty-inline">暂无变更记录。</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% if changes %}
-    <details style="margin-top:10px">
+    <details>
       <summary class="muted">预览 JSON（{date,type,content}，共 {{ changes|length }} 条）</summary>
       {% for change in changes %}
       <div class="preview">{{ change.preview }}</div>
@@ -153,7 +206,7 @@
     {% endif %}
   </div>
 
-  <div class="muted">本页数据来自培训报名系统证书台账；如需更正请联系浙江省质量检验协会。</div>
+  <div class="foot">本页数据来自培训报名系统证书台账；如需更正请联系浙江省质量检验协会。</div>
 </div>
 </body>
 </html>

@@ -2,60 +2,82 @@
 {% block title %}继续教育{% endblock %}
 {% block content %}
 <div class="card">
-  <h2>继续教育批次</h2>
-  <div class="muted" style="margin-bottom:10px">
-    一轮继续教育建一个批次：开放报名 → 按「上一版培训证的科目」报名（一人可多个科目）→
-    登记培训结果（未培训 / 完成 / 未完成 / 缺堂 / 违纪）→ 一键批量换证（只转完成的科目）。
+  <div class="page-head">
+    <div>
+      <h2>继续教育批次</h2>
+      <p class="page-sub">
+        一轮继续教育建一个批次：开放报名 → 按「上一版培训证的科目」报名（一人可多个科目）→
+        登记培训结果（未培训 / 完成 / 未完成 / 缺堂 / 违纪）→ 一键批量换证（只转完成的科目）。
+      </p>
+    </div>
+    <div class="page-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">证书台账</a>
+    </div>
   </div>
-  <form method="post" action="{% url 'enrollment:edu-batch-create' %}" class="grid2">
+</div>
+
+<div class="card">
+  <h2>新建批次</h2>
+  <form method="post" action="{% url 'enrollment:edu-batch-create' %}">
     {% csrf_token %}
-    <div class="field">
-      <label for="edu-yyyy">年度</label>
-      <input id="edu-yyyy" name="yyyy" maxlength="4" placeholder="留空取当年">
+    <div class="grid2">
+      <div class="field">
+        <label for="edu-yyyy">年度</label>
+        <input id="edu-yyyy" name="yyyy" maxlength="4" placeholder="留空取当年">
+      </div>
+      <div class="field">
+        <label for="edu-title">批次名称</label>
+        <input id="edu-title" name="title" placeholder="如 2026 年继续教育（补报轮）">
+      </div>
+      <div class="field">
+        <label for="edu-major">默认继续教育专业</label>
+        <input id="edu-major" name="major" placeholder="如 主体结构工程现场检测">
+      </div>
+      <div class="field">
+        <label for="edu-note">备注</label>
+        <input id="edu-note" name="note">
+      </div>
     </div>
-    <div class="field">
-      <label for="edu-title">批次名称</label>
-      <input id="edu-title" name="title" placeholder="如 2026 年继续教育（补报轮）">
-    </div>
-    <div class="field">
-      <label for="edu-major">默认继续教育专业</label>
-      <input id="edu-major" name="major" placeholder="如 主体结构工程现场检测">
-    </div>
-    <div class="field">
-      <label for="edu-note">备注</label>
-      <input id="edu-note" name="note">
-    </div>
-    <div class="field" style="justify-content:flex-end">
+    <div class="row-actions">
       <button class="btn btn-primary" type="submit">新建批次</button>
     </div>
   </form>
 </div>
 
 <div class="card">
-  <h2>批次列表（共 {{ total }} 个）</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>批次号</th><th>名称</th><th>年度</th><th>默认专业</th>
-        <th>状态</th><th>报名科目数</th><th>创建时间</th><th>操作</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.batch_no }}</td>
-        <td>{{ row.title|default:"—" }}</td>
-        <td>{{ row.yyyy }}</td>
-        <td>{{ row.major|default:"—" }}</td>
-        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
-        <td>{{ row.enroll_count }}</td>
-        <td>{{ row.created_at|date:"Y-m-d H:i" }}</td>
-        <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:edu-batch-detail' row.id %}">进入批次</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">还没有继续教育批次。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>批次列表 <span class="muted">共 {{ total }} 个</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>批次号</th><th>名称</th><th>年度</th><th>默认专业</th>
+          <th>状态</th><th>报名科目数</th><th>创建时间</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.batch_no }}</td>
+          <td>{{ row.title|default:"—" }}</td>
+          <td>{{ row.yyyy }}</td>
+          <td>{{ row.major|default:"—" }}</td>
+          <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+          <td>{{ row.enroll_count }}</td>
+          <td>{{ row.created_at|date:"Y-m-d H:i" }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:edu-batch-detail' row.id %}">进入批次</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>还没有继续教育批次</strong>
+              <p>先在上方新建一个批次，再「开放报名」让人按上一版培训证科目报名。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

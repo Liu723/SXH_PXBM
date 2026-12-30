@@ -2,94 +2,133 @@
 {% block title %}{{ class_obj.name }}{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ class_obj.name }}</h2>
-      <div class="muted">{{ class_obj.kmm }}（{{ class_obj.km_code }}）｜批次 {{ class_obj.yyyy }}-{{ class_obj.djc }}｜期次 {{ class_obj.djq }}｜人数 {{ class_obj.u_n|default:0 }}</div>
+      <h2>{{ class_obj.name }}</h2>
+      <p class="page-sub">{{ class_obj.kmm }}（{{ class_obj.km_code }}）｜批次 {{ class_obj.yyyy }}-{{ class_obj.djc }}｜期次 {{ class_obj.djq }}｜人数 {{ class_obj.u_n|default:0 }}</p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <a class="btn btn-ghost" href="{% url 'enrollment:class-list' %}">返回班级列表</a>
       <a class="btn btn-primary" href="{% url 'enrollment:exam-list' %}">排考试计划</a>
     </div>
   </div>
+  <div class="stats" style="margin:14px 0 0">
+    <div class="stat"><div class="k">班级人数</div><div class="n">{{ class_obj.u_n|default:0 }}</div></div>
+    <div class="stat"><div class="k">可编入</div><div class="n">{{ candidates|length }}</div></div>
+    <div class="stat"><div class="k">班级成员</div><div class="n">{{ member_rows|length }}</div></div>
+    <div class="stat"><div class="k">考试计划</div><div class="n">{{ plans|length }}</div></div>
+  </div>
 </div>
 
 <div class="card">
-  <h2>可编入的报名（审核通过、同批次同科目）</h2>
-  <table>
-    <thead><tr><th>姓名</th><th>身份证</th><th>单位</th><th>审核状态</th><th>阶段</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for app in candidates %}
-      <tr>
-        <td>{{ app.pxbm.xm }}</td>
-        <td>{{ app.pxbm.sfzhm }}</td>
-        <td>{{ app.pxbm.dwm }}</td>
-        <td>{{ app.get_state_display }}</td>
-        <td>{{ app.get_stage_display }}</td>
-        <td>
-          <form method="post" action="{% url 'enrollment:class-assign' class_obj.id %}">
-            {% csrf_token %}
-            <input type="hidden" name="application_id" value="{{ app.id }}">
-            <button class="btn btn-primary btn-sm" type="submit">编入本班</button>
-          </form>
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" class="muted">没有可编入的报名（需先「核定通过」，且科目/批次与班级一致）。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>可编入的报名 <span class="muted">（审核通过、同批次同科目）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>姓名</th><th>身份证</th><th>单位</th><th>审核状态</th><th>阶段</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for app in candidates %}
+        <tr>
+          <td>{{ app.pxbm.xm }}</td>
+          <td>{{ app.pxbm.sfzhm }}</td>
+          <td>{{ app.pxbm.dwm }}</td>
+          <td>{{ app.get_state_display }}</td>
+          <td>{{ app.get_stage_display }}</td>
+          <td>
+            <form method="post" action="{% url 'enrollment:class-assign' class_obj.id %}">
+              {% csrf_token %}
+              <input type="hidden" name="application_id" value="{{ app.id }}">
+              <button class="btn btn-primary btn-sm" type="submit">编入本班</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-inline">
+              <strong>没有可编入的报名</strong>
+              <p>需同时满足：报名「核定通过」、科目与批次和本班一致、且还没编进其他班级。</p>
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:review-list' %}">去审核台核定</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
-  <h2>班级成员与培训登记</h2>
-  <table>
-    <thead><tr><th>姓名</th><th>身份证</th><th>单位</th><th>阶段</th><th>实际培训</th><th>考勤</th><th>成绩</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for row in member_rows %}
-      <tr>
-        <td>{{ row.app.pxbm.xm }}</td>
-        <td>{{ row.app.pxbm.sfzhm }}</td>
-        <td>{{ row.app.pxbm.dwm }}</td>
-        <td><span class="badge">{{ row.app.get_stage_display }}</span></td>
-        <td>{% if row.app.pxbm.is_real_px == "1" %}真培{% elif row.app.pxbm.is_real_px == "2" %}未培{% else %}未设{% endif %}</td>
-        <td>{% if row.app.pxbm.kq == "1" %}全勤{% elif row.app.pxbm.kq == "2" %}缺勤{% else %}未设{% endif %}</td>
-        <td>{% if row.score %}{{ row.score.result }}{% if row.score.cj is not None %}（{{ row.score.cj|floatformat:"-2" }} 分）{% endif %}{% else %}—{% endif %}</td>
-        <td>
-          <form class="row-actions" method="post" action="{% url 'enrollment:class-trained' class_obj.id %}">
-            {% csrf_token %}
-            <input type="hidden" name="application_id" value="{{ row.app.id }}">
-            <button class="btn btn-ghost btn-sm" name="attended" value="1">已培训</button>
-            <button class="btn btn-ghost btn-sm" name="attended" value="0">未参加</button>
-          </form>
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="8" class="muted">班里还没有人。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>班级成员与培训登记 <span class="muted">共 {{ member_rows|length }} 人</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>姓名</th><th>身份证</th><th>单位</th><th>阶段</th><th>实际培训</th><th>考勤</th><th>成绩</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for row in member_rows %}
+        <tr>
+          <td>{{ row.app.pxbm.xm }}</td>
+          <td>{{ row.app.pxbm.sfzhm }}</td>
+          <td>{{ row.app.pxbm.dwm }}</td>
+          <td><span class="badge">{{ row.app.get_stage_display }}</span></td>
+          <td>{% if row.app.pxbm.is_real_px == "1" %}真培{% elif row.app.pxbm.is_real_px == "2" %}未培{% else %}未设{% endif %}</td>
+          <td>{% if row.app.pxbm.kq == "1" %}全勤{% elif row.app.pxbm.kq == "2" %}缺勤{% else %}未设{% endif %}</td>
+          <td>{% if row.score %}{{ row.score.result }}{% if row.score.cj is not None %}（{{ row.score.cj|floatformat:"-2" }} 分）{% endif %}{% else %}—{% endif %}</td>
+          <td>
+            <form class="row-actions" method="post" action="{% url 'enrollment:class-trained' class_obj.id %}">
+              {% csrf_token %}
+              <input type="hidden" name="application_id" value="{{ row.app.id }}">
+              <button class="btn btn-ghost btn-sm" name="attended" value="1">已培训</button>
+              <button class="btn btn-ghost btn-sm" name="attended" value="0">未参加</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8">
+            <div class="empty-inline">
+              <strong>班里还没有人</strong>
+              <p>从上方「可编入的报名」逐人点「编入本班」，编班后才能登记培训情况与录成绩。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>本班考试计划</h2>
-  <table>
-    <thead><tr><th>考场编号</th><th>科目</th><th>考试时间</th><th>地点</th><th>计划人数</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for plan in plans %}
-      <tr>
-        <td>{{ plan.kscc.cc_bh }}</td>
-        <td>{{ plan.kscc.km_code }}</td>
-        <td>{{ plan.kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ plan.kscc.t2|date:"Y-m-d H:i"|default:"—" }}</td>
-        <td>{{ plan.kscc.ksdd|default:"—" }}</td>
-        <td>{{ plan.plan_size }}</td>
-        <td>{{ plan.get_state_display }}</td>
-        <td><a href="{% url 'enrollment:exam-detail' plan.id %}">录成绩</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有考试计划。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>考场编号</th><th>科目</th><th>考试时间</th><th>地点</th><th>计划人数</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for plan in plans %}
+        <tr>
+          <td>{{ plan.kscc.cc_bh }}</td>
+          <td>{{ plan.kscc.km_code }}</td>
+          <td>{{ plan.kscc.t1|date:"Y-m-d H:i"|default:"—" }} ~ {{ plan.kscc.t2|date:"Y-m-d H:i"|default:"—" }}</td>
+          <td>{{ plan.kscc.ksdd|default:"—" }}</td>
+          <td>{{ plan.plan_size }}</td>
+          <td>{{ plan.get_state_display }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:exam-detail' plan.id %}">录成绩</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有考试计划</strong>
+              <p>在「考试计划」页按本班生成考场与考试时间。</p>
+              <div class="page-actions">
+                <a class="btn btn-primary btn-sm" href="{% url 'enrollment:exam-list' %}">排考试计划</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

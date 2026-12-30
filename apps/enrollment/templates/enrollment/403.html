@@ -1,0 +1,19 @@
+{% extends "enrollment/base.html" %}
+{% block title %}无权访问{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="empty">
+    <div style="font-size:34px;font-weight:600;color:#c7d2dd;line-height:1.1;letter-spacing:.04em">403</div>
+    <strong>当前账号没有访问这一页的权限</strong>
+    <p>审核台页面只对协会账号开放（「协会审核」或「省协会」组）；机构账号只能查看本单位数据。如需开通，请联系协会管理员调整账号分组。</p>
+    <div class="page-actions">
+      {% if association %}
+      <a class="btn btn-primary" href="{% url 'enrollment:review-list' %}">回到审核台</a>
+      {% else %}
+      <a class="btn btn-primary" href="{% url 'enrollment:my-list' %}">回到我的报名</a>
+      {% endif %}
+      <a class="btn btn-ghost" href="/accounts/login/">切换账号</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -5,24 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>证书查验 · 合格证已被冻结</title>
   <style>
-    * { box-sizing: border-box; }
-    body { margin:0; background:#f6f7f9; color:#1f2937;
+    :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --brand:#1f3a5f;
+      --danger:#b91c1c; --danger-soft:#fef2f2; --danger-line:#fecaca; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f6f7f9; color:var(--ink);
       font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; }
-    .wrap { max-width: 520px; margin: 64px auto; padding: 0 16px; }
-    .card { background:#fff; border:1px solid #e5e7eb; border-radius:8px; padding:28px; text-align:center; }
-    h1 { font-size:17px; margin:0 0 12px; }
-    .message { font-size:16px; color:#b91c1c; margin:0 0 12px; }
-    .muted { color:#6b7280; font-size:12px; }
+    .wrap { max-width:520px; margin:56px auto; padding:0 16px; }
+    .brandbar { background:var(--brand); color:#fff; border-radius:8px 8px 0 0;
+      padding:13px 18px; font-size:15px; font-weight:600; }
+    .card { background:#fff; border:1px solid var(--line); border-top:0;
+      border-radius:0 0 8px 8px; padding:26px 24px; text-align:center; }
+    .mark { width:44px; height:44px; margin:0 auto 14px; border-radius:50%;
+      background:var(--danger-soft); border:1px solid var(--danger-line); color:var(--danger);
+      font-size:22px; font-weight:600; line-height:42px; }
+    .message { font-size:16px; font-weight:600; color:var(--danger); margin:0 0 8px; }
+    .no { font-size:12.5px; color:var(--muted); margin:0 0 14px;
+      font-family:ui-monospace,Consolas,monospace; }
+    .tip { font-size:12.5px; color:var(--muted); line-height:1.7; margin:0;
+      border-top:1px dashed var(--line); padding-top:14px; }
+    .muted { color:var(--muted); font-size:12px; }
   </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="brandbar">浙江省质量检验检测人员证书查验</div>
   <div class="card">
-    <h1>浙江省质量检验检测人员证书查验</h1>
+    <div class="mark">!</div>
     {# 对外文案契约：查不到合格证编号不是 404，而是这句 #}
     <p class="message">继续教育未完成，合格证已被冻结</p>
-    {% if hgz_no %}<p class="muted">合格证编号：{{ hgz_no }}</p>{% endif %}
-    <p class="muted">如有疑问请联系浙江省质量检验协会。</p>
+    {% if hgz_no %}<p class="no">合格证编号：{{ hgz_no }}</p>{% endif %}
+    <p class="tip">当前编号对应的合格证处于冻结状态，暂不展示证书信息。<br>如有疑问请联系浙江省质量检验协会。</p>
   </div>
 </div>
 </body>

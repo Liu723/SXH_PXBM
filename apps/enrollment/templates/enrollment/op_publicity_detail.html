@@ -2,18 +2,24 @@
 {% block title %}实操公示 {{ publicity.batch_no }}{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">{{ publicity.batch_no }}</h2>
-      <div class="muted">
+      <h2>{{ publicity.batch_no }}</h2>
+      <p class="page-sub">
         批次 {{ publicity.yyyy }}-{{ publicity.djc }}｜{{ publicity.kmm }}（{{ publicity.km_code }}）｜
         {{ publicity.category }} 类｜考核 {{ publicity.score_count }} 人（通过 {{ publicity.pass_count }} / 未通过 {{ publicity.fail_count }}）
-      </div>
+      </p>
     </div>
-    <div class="row-actions">
+    <div class="page-actions">
       <span class="badge badge-{{ publicity.state }}">{{ publicity.get_state_display }}</span>
       <a class="btn btn-ghost" href="{% url 'enrollment:op-publicities' %}">返回台账</a>
     </div>
+  </div>
+  <div class="stats" style="margin:14px 0 0">
+    <div class="stat"><div class="k">考核人数</div><div class="n">{{ publicity.score_count }}</div></div>
+    <div class="stat is-ok"><div class="k">通过</div><div class="n">{{ publicity.pass_count }}</div></div>
+    <div class="stat is-danger"><div class="k">未通过</div><div class="n">{{ publicity.fail_count }}</div></div>
+    <div class="stat{% if recall_items %} is-warn{% endif %}"><div class="k">待撤证</div><div class="n">{{ recall_items|length }}</div></div>
   </div>
 </div>
 
@@ -27,9 +33,9 @@
     </form>
     {% endif %}
     {% if publicity.state == "period" %}
-    <form class="inline-form" method="post" action="{% url 'enrollment:op-publicity-confirm' publicity.id %}" style="margin:0">
+    <form class="toolbar" method="post" action="{% url 'enrollment:op-publicity-confirm' publicity.id %}" style="margin:0">
       {% csrf_token %}
-      <div class="field" style="min-width:220px">
+      <div class="field" style="min-width:260px">
         <label>公示确认依据（写进审计）</label>
         <input name="basis" maxlength="200" placeholder="例：公示 7 天无异议">
       </div>
@@ -38,7 +44,7 @@
     {% endif %}
     <a class="btn btn-ghost" href="{% url 'enrollment:op-recalls' %}">去待撤证清单</a>
   </div>
-  <div class="muted" style="margin-top:10px">
+  <div class="notice">
     公示确认后：证书科目行的「实操考核」写成本次结果；未通过科目生成待撤证清单（有有效证书的为「待撤证」）；
     未通过科目同时进入「实操待补考」。
     {% if publicity.confirmed_at %}确认人 {{ publicity.confirmed_by.username|default:"—" }}｜{{ publicity.confirmed_at|date:"Y-m-d H:i" }}{% endif %}
@@ -46,68 +52,95 @@
 </div>
 
 <div class="card">
-  <h2>考核结果</h2>
-  <table>
-    <thead><tr><th>序号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>类别</th><th>轮次</th><th>结果</th><th>分数</th><th>考核日期</th></tr></thead>
-    <tbody>
-      {% for score in scores %}
-      <tr>
-        <td>{{ forloop.counter }}</td>
-        <td>{{ score.xm }}</td>
-        <td>{{ score.sfzhm }}</td>
-        <td>{{ score.dwm }}</td>
-        <td>{{ score.category }}</td>
-        <td>{{ score.get_attempt_display }}</td>
-        <td>{{ score.get_result_display }}</td>
-        <td>{{ score.score|default:"—" }}</td>
-        <td>{{ score.exam_date|date:"Y-m-d"|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="9" class="muted">名单里还没有成绩。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>考核结果 <span class="muted">共 {{ scores|length }} 条</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>序号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>类别</th><th>轮次</th><th>结果</th><th>分数</th><th>考核日期</th></tr></thead>
+      <tbody>
+        {% for score in scores %}
+        <tr>
+          <td>{{ forloop.counter }}</td>
+          <td>{{ score.xm }}</td>
+          <td>{{ score.sfzhm }}</td>
+          <td>{{ score.dwm }}</td>
+          <td>{{ score.category }}</td>
+          <td>{{ score.get_attempt_display }}</td>
+          <td>{{ score.get_result_display }}</td>
+          <td>{{ score.score|default:"—" }}</td>
+          <td>{{ score.exam_date|date:"Y-m-d"|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="9">
+            <div class="empty-inline">
+              <strong>名单里还没有成绩</strong>
+              <p>生成名单时按已确认成绩取人；如为空，说明本批次该科目类别还没有确认过的成绩。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
-  <h2>待撤证清单（公示确认时生成）</h2>
-  <table>
-    <thead><tr><th>姓名</th><th>身份证号</th><th>科目</th><th>类别</th><th>结果</th><th>处理状态</th><th>说明</th></tr></thead>
-    <tbody>
-      {% for item in recall_items %}
-      <tr>
-        <td>{{ item.xm }}</td>
-        <td>{{ item.sfzhm }}</td>
-        <td>{{ item.kmm }}（{{ item.km_code }}）</td>
-        <td>{{ item.category }}</td>
-        <td>{{ item.get_result_display }}</td>
-        <td><span class="badge badge-{{ item.state }}">{{ item.get_state_display }}</span></td>
-        <td>{{ item.reason|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="muted">还没有生成清单（公示确认后自动生成）。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <h2>待撤证清单 <span class="muted">（公示确认时生成）</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>姓名</th><th>身份证号</th><th>科目</th><th>类别</th><th>结果</th><th>处理状态</th><th>说明</th></tr></thead>
+      <tbody>
+        {% for item in recall_items %}
+        <tr>
+          <td>{{ item.xm }}</td>
+          <td>{{ item.sfzhm }}</td>
+          <td>{{ item.kmm }}<span class="muted">（{{ item.km_code }}）</span></td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.get_result_display }}</td>
+          <td><span class="badge badge-{{ item.state }}">{{ item.get_state_display }}</span></td>
+          <td>{{ item.reason|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="7">
+            <div class="empty-inline">
+              <strong>还没有生成撤证清单</strong>
+              <p>公示确认时，未通过且持有有效证书的科目会自动进清单；没有有效证书的会标注原因。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>操作审计</h2>
-  <table>
-    <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
-    <tbody>
-      {% for audit in audits %}
-      <tr>
-        <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
-        <td>{{ audit.actor_name|default:"—" }}</td>
-        <td>{{ audit.get_action_display }}</td>
-        <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
-        <td>{{ audit.basis|default:"—" }}</td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="5" class="muted">还没有操作记录。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态变化</th><th>依据</th></tr></thead>
+      <tbody>
+        {% for audit in audits %}
+        <tr>
+          <td>{{ audit.created_at|date:"Y-m-d H:i:s" }}</td>
+          <td>{{ audit.actor_name|default:"—" }}</td>
+          <td>{{ audit.get_action_display }}</td>
+          <td>{% if audit.from_state %}{{ audit.from_state }} → {% endif %}{{ audit.to_state|default:"—" }}</td>
+          <td>{{ audit.basis|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5">
+            <div class="empty-inline">
+              <strong>还没有操作记录</strong>
+              <p>生成、开始公示、公示确认、撤证都会写一条审计。</p>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

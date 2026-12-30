@@ -2,17 +2,19 @@
 {% block title %}新建实操承诺{% endblock %}
 {% block content %}
 <div class="card">
-  <div class="row-actions" style="justify-content: space-between">
+  <div class="page-head">
     <div>
-      <h2 style="margin:0">新建实操承诺申请</h2>
-      <div class="muted">批次 {{ batch.yyyy }}-{{ batch.djc }}｜只能勾选本单位在本批次「报名已审核通过」的人员</div>
+      <h2>新建实操承诺申请</h2>
+      <p class="page-sub">批次 {{ batch.yyyy }}-{{ batch.djc }}｜只能勾选本单位在本批次「报名已审核通过」的人员</p>
     </div>
-    <a class="btn btn-ghost" href="{% url 'enrollment:promise-list' %}">返回列表</a>
+    <div class="page-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:promise-list' %}">返回列表</a>
+    </div>
   </div>
 </div>
 
-<form class="card" method="get" action="{% url 'enrollment:promise-create' %}">
-  <div class="inline-form">
+<div class="card">
+  <form class="toolbar" method="get" action="{% url 'enrollment:promise-create' %}" style="margin-bottom:0">
     <div class="field" style="min-width:220px">
       <label>报名批次</label>
       <select name="batch_id">
@@ -22,8 +24,8 @@
       </select>
     </div>
     <button class="btn btn-ghost" type="submit">切换批次</button>
-  </div>
-</form>
+  </form>
+</div>
 
 <form class="card" method="post" action="{% url 'enrollment:promise-create' %}">
   {% csrf_token %}
@@ -31,22 +33,23 @@
   <h2>承诺科目与类别</h2>
   <div class="grid2">
     <div class="field">
-      <label>科目代码</label>
+      <label>科目代码<span class="req">*</span></label>
       <input name="km_code" maxlength="2" value="{{ form.km_code.value|default:'' }}" required>
       {% if form.km_code.errors %}<span class="err">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
     </div>
     <div class="field">
-      <label>科目名称</label>
+      <label>科目名称<span class="req">*</span></label>
       <input name="kmm" maxlength="60" value="{{ form.kmm.value|default:'' }}" required>
       {% if form.kmm.errors %}<span class="err">{{ form.kmm.errors|join:"；" }}</span>{% endif %}
     </div>
     <div class="field">
-      <label>承诺类别（默认带出上次类别，可改）</label>
+      <label>承诺类别</label>
       <select name="category">
         <option value="A" {% if form.category.value == "A" %}selected{% endif %}>A 类</option>
         <option value="B" {% if form.category.value == "B" %}selected{% endif %}>B 类</option>
         <option value="AB" {% if form.category.value == "AB" %}selected{% endif %}>A 类 + B 类</option>
       </select>
+      <span class="hint">默认带出上次类别，可改</span>
     </div>
     <div class="field">
       <label>备注</label>
@@ -57,29 +60,40 @@
     <div class="msg msg-error">{{ form.non_field_errors|join:"；" }}</div>
   {% endif %}
 
-  <h2 style="margin-top:16px">承诺人员（可多人）</h2>
-  <table>
-    <thead><tr><th>姓名</th><th>身份证号</th><th>科目</th><th>报名状态</th><th>A 类</th><th>B 类</th></tr></thead>
-    <tbody>
-      {% for app in candidates %}
-      <tr>
-        <td>{{ app.pxbm.xm }}</td>
-        <td>{{ app.pxbm.sfzhm }}</td>
-        <td>{{ app.pxbm.kmm }}（{{ app.pxbm.km_code }}）</td>
-        <td>{{ app.get_state_display }}</td>
-        <td><input type="checkbox" name="ids_a" value="{{ app.id }}"></td>
-        <td><input type="checkbox" name="ids_b" value="{{ app.id }}"></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" class="muted">本单位在本批次还没有「审核通过」的报名，先在报名流程里完成审核。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <div class="muted" style="margin-top:8px">
-    类别选 A 或 B 时只在对应列勾选；选「A 类 + B 类」时两列都可勾，同一人可同时进 A、B 两类。
+  <h2 style="margin-top:16px">承诺人员 <span class="muted">勾选的人整行变绿，便于核对</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>姓名</th><th>身份证号</th><th>科目</th><th>报名状态</th><th style="width:64px">A 类</th><th style="width:64px">B 类</th></tr></thead>
+      <tbody>
+        {% for app in candidates %}
+        <tr>
+          <td>{{ app.pxbm.xm }}</td>
+          <td>{{ app.pxbm.sfzhm }}</td>
+          <td>{{ app.pxbm.kmm }}<span class="muted">（{{ app.pxbm.km_code }}）</span></td>
+          <td>{{ app.get_state_display }}</td>
+          <td><input type="checkbox" name="ids_a" value="{{ app.id }}"></td>
+          <td><input type="checkbox" name="ids_b" value="{{ app.id }}"></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-inline">
+              <strong>本批次没有可承诺的人员</strong>
+              <p>需要本单位在本批次有「报名已审核通过」的人员：先回「我的报名」完成审核，再回来提交承诺。</p>
+              <div class="page-actions">
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:my-list' %}">去我的报名</a>
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
+  <div class="notice">类别选 A 或 B 时只在对应列勾选；选「A 类 + B 类」时两列都可勾，同一人可同时进 A、B 两类。</div>
   <div class="row-actions" style="margin-top:14px">
     <button class="btn btn-primary" type="submit">保存承诺申请</button>
+    <a class="btn btn-ghost" href="{% url 'enrollment:promise-list' %}">取消</a>
   </div>
 </form>
 {% endblock %}

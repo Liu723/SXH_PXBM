@@ -2,19 +2,30 @@
 {% block title %}证书台账{% endblock %}
 {% block content %}
 <div class="card">
-  <h2>证书台账</h2>
-  <div class="muted">
-    编号口径：首次发证按台账「当前最大 +1」取合格证编号；本人已有证书再发新科目属「增科」，沿用原编号；
-    继续教育换证沿用原证书版本与编号。取号在数据库事务内锁台账行完成，换证与增科都不取号。
-    当前共 {{ total }} 张证书，待发证科目 {{ pending_count }} 条。
+  <div class="page-head">
+    <div>
+      <h2>证书台账</h2>
+      <p class="page-sub">
+        编号口径：首次发证按台账「当前最大 +1」取合格证编号；本人已有证书再发新科目属「增科」，沿用原编号；
+        继续教育换证沿用原证书版本与编号。取号在数据库事务内锁台账行完成，换证与增科都不取号。
+      </p>
+    </div>
+    <div class="page-actions">
+      <a class="btn btn-ghost" href="{% url 'enrollment:cert-changes' %}">变更记录</a>
+      <a class="btn btn-ghost" href="{% url 'enrollment:edu-batches' %}">继续教育</a>
+    </div>
+  </div>
+  <div class="stats" style="margin:14px 0 0">
+    <div class="stat"><div class="k">证书总数</div><div class="n">{{ total }}</div></div>
+    <div class="stat{% if pending_count %} is-warn{% endif %}"><div class="k">待发证科目</div><div class="n">{{ pending_count }}</div></div>
   </div>
 </div>
 
 <div class="card">
   <h2>公示后预发证</h2>
-  <form class="inline-form" method="post" action="{% url 'enrollment:cert-pre-issue' %}">
+  <form class="toolbar" method="post" action="{% url 'enrollment:cert-pre-issue' %}" style="margin-bottom:0">
     {% csrf_token %}
-    <div class="field" style="min-width:320px">
+    <div class="field" style="min-width:340px">
       <label>已公示名单（公示确认后可预发证）</label>
       <select name="publicity_id" required>
         {% for item in publicities %}
@@ -26,7 +37,7 @@
     </div>
     <button class="btn btn-primary" type="submit">按公示名单预发证</button>
   </form>
-  <div class="muted" style="margin-top:8px">
+  <div class="notice">
     预发证只把科目行置「待发证」并写好变更记录；真正发放走下面的「一键发证」，
     或由人按身份证触发 <code>GET /api/v1/association/gen_single_certificate?id_no=…</code>。
   </div>
@@ -39,9 +50,9 @@
       {% csrf_token %}
       <button class="btn btn-primary" type="submit">发放全部待发证科目</button>
     </form>
-    <form class="inline-form" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:0">
+    <form class="toolbar" method="post" action="{% url 'enrollment:cert-issue' %}" style="margin:0">
       {% csrf_token %}
-      <div class="field" style="min-width:260px">
+      <div class="field" style="min-width:280px">
         <label>按公示名单发放</label>
         <select name="publicity_id">
           {% for item in publicities %}
@@ -57,14 +68,14 @@
 </div>
 
 <div class="card">
-  <h2>继续教育换证（人工按身份证触发）</h2>
-  <form class="inline-form" method="post" action="{% url 'enrollment:cert-renew' %}">
+  <h2>继续教育换证 <span class="muted">（人工按身份证触发）</span></h2>
+  <form class="toolbar" method="post" action="{% url 'enrollment:cert-renew' %}" style="margin-bottom:0">
     {% csrf_token %}
-    <div class="field" style="min-width:240px">
-      <label>身份证号</label>
+    <div class="field" style="min-width:260px">
+      <label>身份证号<span class="req">*</span></label>
       <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
     </div>
-    <div class="field" style="min-width:200px">
+    <div class="field" style="min-width:220px">
       <label>继续教育专业（选填）</label>
       <input name="edu_major" maxlength="60" placeholder="例：主体结构工程现场检测">
     </div>
@@ -74,38 +85,55 @@
 
 <div class="card">
   <h2>证书列表</h2>
-  <form class="inline-form" method="get" action="{% url 'enrollment:cert-list' %}">
-    <div class="field" style="min-width:280px">
+  <form class="toolbar" method="get" action="{% url 'enrollment:cert-list' %}">
+    <div class="field" style="min-width:300px">
       <label>按姓名 / 身份证 / 合格证编号搜索</label>
       <input name="q" value="{{ keyword }}" maxlength="64" placeholder="例：张三 或 浙质检031424">
     </div>
     <button class="btn btn-ghost" type="submit">搜索</button>
+    {% if keyword %}<a class="btn btn-ghost" href="{% url 'enrollment:cert-list' %}">清空</a>{% endif %}
   </form>
-  <table>
-    <thead><tr><th>合格证编号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>证书状态</th><th>换证次数</th><th>首次发证</th><th>操作</th></tr></thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.hgz_no }}</td>
-        <td>{{ row.xm }}</td>
-        <td>{{ row.sfzhm }}</td>
-        <td>{{ row.dwm|default:"—" }}</td>
-        <td>
-          {% for subject in row.subjects.all %}
-            <span class="badge badge-{{ subject.state }}">{{ subject.kmm }}{{ subject.category }}</span>
-          {% empty %}
-            <span class="muted">—</span>
-          {% endfor %}
-        </td>
-        <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
-        <td>{{ row.renew_count }}</td>
-        <td>{{ row.first_issued_at|date:"Y-m-d"|default:"—" }}</td>
-        <td><a href="{% url 'enrollment:cert-detail' row.hgz_no %}">查看</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="9" class="muted">还没有证书。先完成公示确认，再点「按公示名单预发证」。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>合格证编号</th><th>姓名</th><th>身份证号</th><th>单位</th><th>科目</th><th>证书状态</th><th>换证次数</th><th>首次发证</th><th>操作</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.hgz_no }}</td>
+          <td>{{ row.xm }}</td>
+          <td>{{ row.sfzhm }}</td>
+          <td>{{ row.dwm|default:"—" }}</td>
+          <td>
+            {% for subject in row.subjects.all %}
+              <span class="badge badge-{{ subject.state }}">{{ subject.kmm }}{{ subject.category }}</span>
+            {% empty %}
+              <span class="muted">—</span>
+            {% endfor %}
+          </td>
+          <td><span class="badge badge-{{ row.state }}">{{ row.get_state_display }}</span></td>
+          <td>{{ row.renew_count }}</td>
+          <td>{{ row.first_issued_at|date:"Y-m-d"|default:"—" }}</td>
+          <td><a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-detail' row.hgz_no %}">查看</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="9">
+            <div class="empty-inline">
+              <strong>还没有证书</strong>
+              <p>{% if keyword %}没有匹配「{{ keyword }}」的证书，换个姓名 / 身份证 / 合格证编号再试。{% else %}先完成公示确认，再点「按公示名单预发证」，最后「一键发证」。{% endif %}</p>
+              <div class="page-actions">
+                {% if keyword %}
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:cert-list' %}">清空搜索</a>
+                {% else %}
+                <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:publicity-list' %}">去公示管理</a>
+                {% endif %}
+              </div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}
