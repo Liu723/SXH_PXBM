@@ -1,10 +1,9 @@
 """模板上下文：角色、两级菜单（老系统 mainNav + secMenu）、顶栏标签。
 
-角色划分沿用老系统 MAN.land_ty 的思路：
+角色只有三档（2026-12-30 收敛）：
 - unit        机构（land_ty = 'jcdw'）：只看本单位数据，入口 /enroll/
-- city        地市协会（land_ty = 'dq' 地区管理员）：按 area_code 看本市数据，本期只读
-- association 协会审核（land_ty = 'xh'）：看全省数据、办理审核业务
-- province    省协会：在协会审核之上独占撤证、变更台账写入等动作
+- city        地市协会（land_ty = 'dq' 地区管理员）：按 area_code 看本市数据，只读
+- province    省协会（后台管理账号）：看全省数据并办理全部业务
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ UNIT_MENU = [
 ]
 
 # 协会菜单：对应老系统 framexh.jsp 的一级菜单（注册审核/培训管理/考试报名/…）
-ASSOCIATION_MENU = [
+PROVINCE_MENU = [
     {"key": "sh", "label": "报名审核", "items": [
         ("review-list", "待审报名"),
     ]},
@@ -58,7 +57,7 @@ ASSOCIATION_MENU = [
     ]},
 ]
 
-# 地市协会（预留）：本期只挂查询类页面，介于机构与省协会之间
+# 地市协会：只挂查询类页面（报名/培训/考试/证书），数据按本地区收敛且只读
 CITY_MENU = [
     {"key": "sh", "label": "报名审核", "items": [
         ("review-list", "待审报名"),
@@ -78,14 +77,12 @@ CITY_MENU = [
 MENUS = {
     "unit": UNIT_MENU,
     "city": CITY_MENU,
-    "association": ASSOCIATION_MENU,
-    "province": ASSOCIATION_MENU,
+    "province": PROVINCE_MENU,
 }
 
 ROLE_LABELS = {
     "unit": "机构",
     "city": "地市协会",
-    "association": "协会审核",
     "province": "省协会",
     "anonymous": "未登录",
 }
@@ -94,15 +91,13 @@ ROLE_LABELS = {
 ROLE_HOME = {
     "unit": "my-list",
     "city": "review-list",
-    "association": "review-list",
     "province": "review-list",
 }
 
 ROLE_HINTS = {
     "unit": "机构账号在「我的报名」里填报本单位数据，审核台页面不对机构开放。",
-    "city": "地市协会账号按地区查看本市数据，本期只读；写操作暂未开放。",
-    "association": "协会审核账号可以看全省数据并办理审核业务。",
-    "province": "省协会账号可以看全省数据，并可撤证、维护变更台账。",
+    "city": "地市协会账号按绑定地区查看本市报名与证书，只读；写操作不对地市开放。",
+    "province": "省协会（后台管理账号）可以看全省数据并办理全部业务。",
     "anonymous": "当前未登录，请先登录再访问。",
 }
 

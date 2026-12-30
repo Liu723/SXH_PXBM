@@ -9,6 +9,7 @@ from .models import (
     CertificateChange,
     CertificateNumberLedger,
     CertificateSubject,
+    CityAccount,
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
@@ -18,8 +19,39 @@ from .models import (
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
+    Subject,
+    Unit,
     UnitAccount,
+    UnitAlias,
 )
+
+
+@admin.register(Subject)
+class SubjectAdmin(admin.ModelAdmin):
+    list_display = ("code", "name", "generation", "sort_order", "deprecated")
+    list_filter = ("generation", "deprecated")
+    search_fields = ("code", "name")
+    filter_horizontal = ("maps_to",)
+
+
+@admin.register(Unit)
+class UnitAdmin(admin.ModelAdmin):
+    list_display = ("name", "area_name", "area_code", "dwid", "is_active", "source")
+    list_filter = ("area_code", "is_active", "source")
+    search_fields = ("name", "dwid", "tax_no")
+
+
+@admin.register(UnitAlias)
+class UnitAliasAdmin(admin.ModelAdmin):
+    list_display = ("dwid", "unit", "note")
+    search_fields = ("dwid", "unit__name")
+
+
+@admin.register(CityAccount)
+class CityAccountAdmin(admin.ModelAdmin):
+    list_display = ("user", "area_code", "area_name", "note")
+    list_filter = ("area_code",)
+    search_fields = ("user__username", "area_name")
 
 
 @admin.register(PxbmBatch)

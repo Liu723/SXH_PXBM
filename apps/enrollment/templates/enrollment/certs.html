@@ -83,8 +83,13 @@
       <input name="id_no" maxlength="18" required placeholder="18 位身份证号">
     </div>
     <div class="field" style="min-width:220px">
-      <label>继续教育专业（选填）</label>
-      <input name="edu_major" maxlength="60" placeholder="例：主体结构工程现场检测">
+      <label>继续教育专业</label>
+      <select name="edu_major">
+        <option value="">（不填）</option>
+        {% for name, label in edu_majors %}
+        <option value="{{ name }}">{{ label }}</option>
+        {% endfor %}
+      </select>
     </div>
     <button class="btn btn-primary" type="submit">换证（沿用原编号）</button>
   </form>

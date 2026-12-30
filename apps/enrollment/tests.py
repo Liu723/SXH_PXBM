@@ -1,4 +1,4 @@
-"""M4 第一段（报名 → 审核）与第二段（编班 → 考试计划 → 成绩）最小用例。
+﻿"""M4 第一段（报名 → 审核）与第二段（编班 → 考试计划 → 成绩）最小用例。
 
 覆盖：完整闭环、审核前置校验、退回后改再提交、跨单位越权、机构越权进审核台、
 编班科目/批次校验、培训登记、考试计划编号、成绩结论落库与不可重复合格。
@@ -18,12 +18,16 @@ from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.legacy.models import LegacyRow
+
 from . import cert_pdf, legacy_major, services
+from .forms import ApplicationForm
 from .models import (
     Application,
     AuditLog,
@@ -31,6 +35,7 @@ from .models import (
     CertificateChange,
     CertificateNumberLedger,
     CertificateSubject,
+    CityAccount,
     EduBatch,
     EduEnrollment,
     EduTask,
@@ -50,7 +55,10 @@ from .models import (
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
+    Subject,
+    Unit,
     UnitAccount,
+    UnitAlias,
     new_id,
 )
 
@@ -956,7 +964,7 @@ class CertificateTests(TestCase):
             user=cls.org_user, dwid="dw-c1", dwm="证书检测有限公司", area_code="01", area_name="杭州"
         )
         cls.assoc = User.objects.create_user("assoc-c", password="pw-assoc", is_staff=True)
-        cls.province = User.objects.create_user("prov-c", password="pw-prov")
+        cls.province = User.objects.create_user("prov-c", password="pw-prov", is_staff=True)
         group, _ = Group.objects.get_or_create(name="省协会")
         cls.province.groups.add(group)
 
@@ -1427,9 +1435,12 @@ class CertificateTests(TestCase):
 
     def test_revoke_requires_province_role(self):
         cert = self._simple_cert()
-        # 普通协会审核（staff）不能撤证
-        resp = self._revoke(cert, ["A"])
-        self.assertEqual(resp.status_code, 403)
+        # 地市协会只读，不能撤证
+        city = User.objects.create_user("city-r", password="pw-city")
+        city.groups.add(Group.objects.get_or_create(name="地市协会")[0])
+        CityAccount.objects.create(user=city, area_code="01", area_name="杭州")
+        self.client.force_login(city)
+        self.assertEqual(self._revoke(cert, ["A"]).status_code, 403)
         # 机构侧也不能
         self.client.force_login(self.org_user)
         self.assertEqual(self._revoke(cert, ["A"]).status_code, 403)
@@ -1481,7 +1492,7 @@ class CertificateTests(TestCase):
     def test_revoke_requires_category_selection(self):
         cert = self._simple_cert()
         self.client.force_login(self.province)
-        self.assertTrue(services.is_province_association(self.province))
+        self.assertTrue(services.is_province(self.province))
         resp = self.client.post(
             reverse("enrollment:cert-revoke", args=[cert.hgz_no]), {"reason": "x"}, follow=True
         )
@@ -1505,7 +1516,7 @@ class OpAssessmentTests(TestCase):
             user=cls.org2_user, dwid="dw-op2", dwm="实操乙机构", area_code="02", area_name="宁波"
         )
         cls.assoc = User.objects.create_user("assoc-op", password="pw-assoc", is_staff=True)
-        cls.province = User.objects.create_user("prov-op", password="pw-prov")
+        cls.province = User.objects.create_user("prov-op", password="pw-prov", is_staff=True)
         group, _ = Group.objects.get_or_create(name="省协会")
         cls.province.groups.add(group)
 
@@ -1807,6 +1818,11 @@ class OpAssessmentTests(TestCase):
         services.confirm_op_scores(actor=self.assoc, batch=self.batch)
         self._published()
         item = OpRecallItem.objects.get(score__sfzhm=application.pxbm.sfzhm)
+        # 地市协会只读，不能执行撤证
+        city = User.objects.create_user("city-op", password="pw-city")
+        city.groups.add(Group.objects.get_or_create(name="地市协会")[0])
+        CityAccount.objects.create(user=city, area_code="01", area_name="杭州")
+        self.client.force_login(city)
         resp = self.client.post(
             reverse("enrollment:op-recall-execute", args=[item.id]), {"reason": "x"}
         )
@@ -1852,7 +1868,7 @@ class CertificateChangeTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.assoc = User.objects.create_user("assoc-m7", password="pw-assoc", is_staff=True)
-        cls.province = User.objects.create_user("prov-m7", password="pw-prov")
+        cls.province = User.objects.create_user("prov-m7", password="pw-prov", is_staff=True)
         group, _ = Group.objects.get_or_create(name="省协会")
         cls.province.groups.add(group)
         cls.org_user = User.objects.create_user("org-m7", password="pw-org")
@@ -2121,12 +2137,12 @@ class CertificateChangeTests(TestCase):
         self.assertContains(resp, "本单位新东家")
         self.assertNotContains(resp, "外单位新东家")
 
-        # 协会审核员看全量，但手工新增仍限省协会
+        # 省协会（后台账号）看全量，并可手工新增变更记录
         self.client.force_login(self.assoc)
         resp = self.client.get(reverse("enrollment:cert-changes"))
         self.assertContains(resp, "本单位新东家")
         self.assertContains(resp, "外单位新东家")
-        self.assertEqual(self._add().status_code, 403)
+        self.assertContains(self._add(), "已新增变更记录")
 
 
 class EduRenewalTests(TestCase):
@@ -2461,7 +2477,7 @@ class EduSubjectGranularityTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.assoc = User.objects.create_user("assoc-m9", password="pw-assoc", is_staff=True)
-        cls.province = User.objects.create_user("prov-m9", password="pw-prov")
+        cls.province = User.objects.create_user("prov-m9", password="pw-prov", is_staff=True)
         cls.province.groups.add(Group.objects.get_or_create(name="省协会")[0])
 
     def setUp(self):
@@ -2888,3 +2904,308 @@ class EduSubjectGranularityTests(TestCase):
         self.assertEqual(renew.display_name, "钢结构")
         # PDF 只放当代科目，换证行以「无类别」口径出现
         self.assertEqual(cert_pdf.build_certificate_items([renew]), ["钢结构"])
+
+
+class SubjectMasterTests(TestCase):
+    """科目主数据：合格证 10 科目顺序、培训证 10 老科目映射、05 已取消。"""
+
+    def test_cert_subjects_are_business_order(self):
+        names = list(Subject.cert_subjects().values_list("name", flat=True))
+        self.assertEqual(
+            names,
+            [
+                "建筑材料及构配件",
+                "主体结构及装饰装修（主体结构）",
+                "主体结构及装饰装修（室内环境）",
+                "钢结构",
+                "地基基础",
+                "建筑节能",
+                "建筑幕墙",
+                "市政工程材料",
+                "道路工程",
+                "桥梁及地下工程",
+            ],
+        )
+
+    def test_training_mapping_matches_legacy_major(self):
+        for code, old, targets, kind in legacy_major.TRAINING_MAJORS:
+            row = Subject.objects.get(generation=Subject.GEN_TRAINING, code=code)
+            self.assertEqual(row.name, old)
+            self.assertEqual(
+                sorted(row.maps_to.values_list("name", flat=True)), sorted(targets)
+            )
+            self.assertEqual(legacy_major.normalize_major(old), targets)
+            self.assertEqual(row.deprecated, kind == legacy_major.MATCH_DEPRECATED)
+
+    def test_deprecated_subject_is_not_a_candidate(self):
+        row = Subject.objects.get(name="建筑智能化系统工程质量检测")
+        self.assertTrue(row.deprecated)
+        self.assertEqual(row.maps_to.count(), 0)
+        labels = dict(Subject.training_choices())
+        self.assertEqual(labels["建筑智能化系统工程质量检测"], "建筑智能化系统工程质量检测（已取消）")
+
+
+class SubjectFormTests(TestCase):
+    def _payload(self, **kwargs):
+        data = {
+            "xm": "张三",
+            "xb": "男",
+            "sfzhm": ID_MALE_1980,
+            "km_code": "01",
+            "is_zs": "0",
+        }
+        data.update(kwargs)
+        return data
+
+    def test_unknown_subject_is_rejected(self):
+        form = ApplicationForm(self._payload(km_code="99"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("km_code", form.errors)
+
+    def test_payload_uses_master_name(self):
+        form = ApplicationForm(self._payload(km_code="05"))
+        self.assertTrue(form.is_valid(), form.errors)
+        payload = form.as_payload()
+        self.assertEqual(payload["km_code"], "05")
+        self.assertEqual(payload["kmm"], "地基基础")
+
+    def test_historical_text_is_kept_as_option(self):
+        form = ApplicationForm(current_code="", current_name="老口径材料检测")
+        choices = dict(form.fields["km_code"].choices)
+        self.assertEqual(choices[""], "老口径材料检测（历史科目）")
+
+
+class UnitMasterTests(TestCase):
+    """单位主数据：legacy_row(DW) 导入、同名同地区走别名、外键回填、机构账号绑定。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        LegacyRow.objects.create(
+            source_table="DW",
+            source_rowid="ROW1",
+            row_hash="h1",
+            payload={
+                "ID": "DW-OLD",
+                "NAME": "同名检测有限公司",
+                "AREA_CODE": "01",
+                "AREA_NAME": "杭州",
+                "ADDT": "2011-01-01 00:00:00",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="DW",
+            source_rowid="ROW2",
+            row_hash="h2",
+            payload={
+                "ID": "DW-NEW",
+                "NAME": "同名检测有限公司",
+                "AREA_CODE": "01",
+                "AREA_NAME": "杭州",
+                "ADDT": "2016-10-11 10:27:21",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="DW",
+            source_rowid="ROW3",
+            row_hash="h3",
+            payload={
+                "ID": "DW-NB",
+                "NAME": "宁波另一家检测有限公司",
+                "AREA_CODE": "04",
+                "AREA_NAME": "宁波",
+                "ADDT": "2012-01-01 00:00:00",
+            },
+        )
+
+    def test_import_is_idempotent_and_keeps_alias(self):
+        call_command("import_legacy_units", "--skip-backfill", verbosity=0)
+        self.assertEqual(Unit.objects.count(), 2)
+        unit = Unit.objects.get(dwid="DW-OLD")
+        self.assertEqual(unit.name, "同名检测有限公司")
+        self.assertEqual(unit.area_name, "杭州")
+        self.assertEqual(list(UnitAlias.objects.values_list("dwid", "unit__dwid")), [("DW-NEW", "DW-OLD")])
+
+        call_command("import_legacy_units", "--skip-backfill", verbosity=0)
+        self.assertEqual(Unit.objects.count(), 2)
+        self.assertEqual(UnitAlias.objects.count(), 1)
+
+    def test_backfill_links_accounts_registrations_and_certificates(self):
+        unit = Unit.objects.create(dwid="DW-OLD", name="同名检测有限公司", area_code="01", area_name="杭州")
+        UnitAlias.objects.create(dwid="DW-NEW", unit=unit)
+        user = User.objects.create_user("org-unit", password="pw")
+        UnitAccount.objects.create(
+            user=user, dwid="DW-NEW", dwm="旧写法", area_code="01", area_name="杭州"
+        )
+        registration = PxbmRegistration.objects.create(
+            id=new_id(), dwid="DW-NEW", dwm="旧写法", sfzhm=ID_MALE_1980
+        )
+        cert = Certificate.objects.create(
+            sfzhm=ID_FEMALE_1980, xm="李二", hgz_no="浙质检099901", dwid="DW-OLD"
+        )
+
+        call_command("import_legacy_units", verbosity=0)
+
+        account = UnitAccount.objects.get(user=user)
+        self.assertEqual(account.unit_id, unit.id)
+        self.assertEqual(account.dwm, "同名检测有限公司")
+        registration.refresh_from_db()
+        cert.refresh_from_db()
+        self.assertEqual(registration.unit_id, unit.id)
+        self.assertEqual(cert.unit_id, unit.id)
+
+    def test_unit_account_save_syncs_snapshot(self):
+        unit = Unit.objects.create(dwid="DW-SYNC", name="同步检测有限公司", area_code="04", area_name="宁波")
+        user = User.objects.create_user("org-sync", password="pw")
+        account = UnitAccount.objects.create(user=user, unit=unit, dwid="x", dwm="y")
+        self.assertEqual((account.dwid, account.dwm), ("DW-SYNC", "同步检测有限公司"))
+        self.assertEqual((account.area_code, account.area_name), ("04", "宁波"))
+
+
+class CityIsolationTests(TestCase):
+    """地市协会：按绑定地区只读本市报名/证书/班级，跨地区 404，未绑定地区 403。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.batch = PxbmBatch.objects.create(id="batch-city", yyyy="2026", djc="01")
+        cls.hz = Unit.objects.create(dwid="dw-hz", name="杭州检测有限公司", area_code="01", area_name="杭州")
+        cls.nb = Unit.objects.create(dwid="dw-nb", name="宁波检测有限公司", area_code="04", area_name="宁波")
+        cls.org_hz = User.objects.create_user("org-hz", password="pw")
+        UnitAccount.objects.create(user=cls.org_hz, unit=cls.hz)
+        cls.org_nb = User.objects.create_user("org-nb", password="pw")
+        UnitAccount.objects.create(user=cls.org_nb, unit=cls.nb)
+
+        city_group, _ = Group.objects.get_or_create(name="地市协会")
+        cls.city = User.objects.create_user("city-hz", password="pw")
+        cls.city.groups.add(city_group)
+        CityAccount.objects.create(user=cls.city, area_code="01", area_name="杭州")
+        cls.city_unbound = User.objects.create_user("city-none", password="pw")
+        cls.city_unbound.groups.add(city_group)
+        cls.province = User.objects.create_user("prov-city", password="pw", is_staff=True)
+
+        cls.hz_app = cls._apply(cls.org_hz, "杭州张三", ID_MALE_1980, "01")
+        cls.nb_app = cls._apply(cls.org_nb, "宁波李四", ID_FEMALE_1980, "02")
+
+    @classmethod
+    def _apply(cls, org, name, sfzhm, km_code):
+        return services.create_application(
+            actor=org,
+            batch=cls.batch,
+            data={
+                "xm": name,
+                "xb": "女" if sfzhm == ID_FEMALE_1980 else "男",
+                "sfzhm": sfzhm,
+                "km_code": km_code,
+                "kmm": Subject.name_of(km_code) or "历史科目",
+                "is_zs": "0",
+                "bz": "",
+            },
+        )
+
+    def test_review_list_is_scoped_by_area(self):
+        self.client.force_login(self.city)
+        resp = self.client.get(reverse("enrollment:review-list"), {"state": "all"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "杭州张三")
+        self.assertNotContains(resp, "宁波李四")
+
+    def test_cross_area_detail_is_404(self):
+        self.client.force_login(self.city)
+        self.assertEqual(
+            self.client.get(reverse("enrollment:review-detail", args=[self.hz_app.id])).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(reverse("enrollment:review-detail", args=[self.nb_app.id])).status_code,
+            404,
+        )
+
+    def test_city_is_read_only(self):
+        self.client.force_login(self.city)
+        resp = self.client.post(
+            reverse("enrollment:review-decide", args=[self.hz_app.id]), {"decision": "approve"}
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.hz_app.refresh_from_db()
+        self.assertEqual(self.hz_app.state, Application.STATE_DRAFT)
+
+    def test_city_without_area_is_rejected_with_prompt(self):
+        self.client.force_login(self.city_unbound)
+        resp = self.client.get(reverse("enrollment:review-list"))
+        self.assertEqual(resp.status_code, 403)
+        self.assertContains(resp, "还没有绑定地区", status_code=403)
+
+    def test_pages_outside_city_menu_are_denied(self):
+        self.client.force_login(self.city)
+        for name in ("publicity-list", "promise-review-list", "edu-batches", "op-recalls"):
+            self.assertEqual(
+                self.client.get(reverse(f"enrollment:{name}")).status_code, 403, name
+            )
+
+    def test_certificate_scope_by_area(self):
+        Certificate.objects.create(
+            sfzhm=ID_MALE_1980, xm="杭州持证人", hgz_no="浙质检088001", area_code="01"
+        )
+        Certificate.objects.create(
+            sfzhm=ID_FEMALE_1980, xm="宁波持证人", hgz_no="浙质检088002", area_code="04"
+        )
+        self.client.force_login(self.city)
+        resp = self.client.get(reverse("enrollment:cert-list"))
+        self.assertContains(resp, "杭州持证人")
+        self.assertNotContains(resp, "宁波持证人")
+        self.assertEqual(
+            self.client.get(reverse("enrollment:cert-detail", args=["浙质检088001"])).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(reverse("enrollment:cert-detail", args=["浙质检088002"])).status_code,
+            404,
+        )
+
+    def test_class_and_exam_scope_by_local_members(self):
+        Application.objects.filter(pk=self.hz_app.pk).update(state=Application.STATE_APPROVED)
+        Application.objects.filter(pk=self.nb_app.pk).update(state=Application.STATE_APPROVED)
+        self.hz_app.refresh_from_db()
+        self.nb_app.refresh_from_db()
+        class_hz = services.create_class(
+            actor=self.province, batch=self.batch, km_code="01", kmm="建筑材料及构配件"
+        )
+        class_nb = services.create_class(
+            actor=self.province, batch=self.batch, km_code="02", kmm="主体结构及装饰装修（主体结构）"
+        )
+        services.assign_to_class(self.hz_app, class_obj=class_hz, actor=self.province)
+        services.assign_to_class(self.nb_app, class_obj=class_nb, actor=self.province)
+        plan_hz = services.create_exam_plan(
+            actor=self.province, class_obj=class_hz, t1=None, t2=None, ksdd="杭州考场"
+        )
+        plan_nb = services.create_exam_plan(
+            actor=self.province, class_obj=class_nb, t1=None, t2=None, ksdd="宁波考场"
+        )
+
+        self.client.force_login(self.city)
+        resp = self.client.get(reverse("enrollment:class-list"))
+        self.assertContains(resp, class_hz.name)
+        self.assertNotContains(resp, class_nb.name)
+
+        resp = self.client.get(reverse("enrollment:class-detail", args=[class_hz.id]))
+        self.assertContains(resp, "杭州张三")
+        self.assertNotContains(resp, "宁波李四")
+        self.assertEqual(
+            self.client.get(reverse("enrollment:class-detail", args=[class_nb.id])).status_code,
+            404,
+        )
+
+        resp = self.client.get(reverse("enrollment:exam-list"))
+        self.assertContains(resp, "杭州考场")
+        self.assertNotContains(resp, "宁波考场")
+        self.assertEqual(
+            self.client.get(reverse("enrollment:exam-detail", args=[plan_hz.id])).status_code, 200
+        )
+        self.assertEqual(
+            self.client.get(reverse("enrollment:exam-detail", args=[plan_nb.id])).status_code, 404
+        )
+
+    def test_province_still_sees_everything(self):
+        self.client.force_login(self.province)
+        resp = self.client.get(reverse("enrollment:review-list"), {"state": "all"})
+        self.assertContains(resp, "杭州张三")
+        self.assertContains(resp, "宁波李四")

@@ -1,4 +1,4 @@
-"""基础配置：dev 与 prod 共用，环境差异只放在 dev.py / prod.py。
+﻿"""基础配置：dev 与 prod 共用，环境差异只放在 dev.py / prod.py。
 
 数据库连接参数全部来自环境变量（见 .env.example），任何口令都不入库、不入代码。
 """
@@ -64,7 +64,7 @@ INSTALLED_APPS = [
     "apps.archive",
     # 老系统 SOAP 兼容层（SgzData 契约复刻），见方案 §4.5
     "apps.compat",
-    # 培训报名：机构填报 → 协会审核（M4 第一段，老表 1:1 兼容）
+    # 培训报名：机构填报 → 协会办理审核（M4 第一段，老表 1:1 兼容）
     "apps.enrollment",
 ]
 
@@ -234,9 +234,9 @@ CERT_QR_URL = os.environ.get(
     "CERT_QR_URL",
     "https://qr.zjgcjs.org.cn/api/v1/association/get_certificate_info?certificate_id={}",
 )
-# 撤证动作限「省协会」角色（超级管理员除外）
+# 角色三档（2026-12-30 收敛）：省协会 = 后台管理账号（is_staff / is_superuser），
+# 地市协会 = 「地市协会」组 + 地区绑定；CERT_PROVINCE_GROUP 仅保留环境变量兼容，不再参与判定。
 CERT_PROVINCE_GROUP = os.environ.get("CERT_PROVINCE_GROUP", "省协会")
-# 地市协会角色（预留，介于机构与省协会之间；本期只读）
 CITY_ASSOCIATION_GROUP = os.environ.get("CITY_ASSOCIATION_GROUP", "地市协会")
 
 # ---- 上传限制（照片 / 材料 / Excel 导入）----

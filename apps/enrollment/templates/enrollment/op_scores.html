@@ -1,4 +1,4 @@
-{% extends "enrollment/base.html" %}
+﻿{% extends "enrollment/base.html" %}
 {% block title %}实操成绩录入{% endblock %}
 {% block content %}
 <div class="card">
@@ -82,7 +82,7 @@
           <td colspan="7">
             <div class="empty-inline">
               <strong>这个批次没有可录入的人员</strong>
-              <p>实操成绩只对「报名已审核通过」的人员开放：先组织报名并过协会审核，再做实操考核。</p>
+              <p>实操成绩只对「报名已审核通过」的人员开放：先组织报名并经省协会核定，再做实操考核。</p>
               <div class="page-actions">
                 <a class="btn btn-ghost btn-sm" href="{% url 'enrollment:my-list' %}">去我的报名</a>
               </div>

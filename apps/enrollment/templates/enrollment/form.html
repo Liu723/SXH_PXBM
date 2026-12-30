@@ -65,17 +65,10 @@
           </td>
         </tr>
         <tr>
-          <th>科目代码：</th>
+          <th>报考科目：</th>
           <td>
-            {{ form.km_code }}<span class="muted">（2 位科目代码，与科目名称一一对应）</span>
+            {{ form.km_code }}<span class="muted">（取自科目主数据；历史报名的自由文本作为「历史科目」保留）</span>
             {% if form.km_code.errors %}<span class="red">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
-          </td>
-        </tr>
-        <tr>
-          <th>科目名称：</th>
-          <td>
-            {{ form.kmm }}
-            {% if form.kmm.errors %}<span class="red">{{ form.kmm.errors|join:"；" }}</span>{% endif %}
           </td>
         </tr>
         <tr>

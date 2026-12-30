@@ -95,6 +95,15 @@ class PxbmRegistration(models.Model):
     area_name = models.CharField("地区（报名时）", max_length=36, null=True, blank=True, default="")
     dwid = models.CharField("单位ID（报名时）", max_length=36, null=True, blank=True, default="")
     dwm = models.CharField("单位名（报名时）", max_length=300, null=True, blank=True, default="")
+    unit = models.ForeignKey(
+        "Unit",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="unit_id",
+        related_name="registrations",
+        verbose_name="单位主数据",
+    )
     km_code = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
     kmm = models.CharField("科目名", max_length=60, null=True, blank=True, default="")
     is_fp = models.CharField("是否分批", max_length=1, null=True, blank=True, default="0")
@@ -189,11 +198,188 @@ class PxbmPhoto(models.Model):
 # ---------------------------------------------------------------------------
 # 新域外围表
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 主数据：科目 / 单位 / 地市账号地区
+# ---------------------------------------------------------------------------
+class Subject(models.Model):
+    """科目主数据（报名、编班、换证的下拉都取这里）。
+
+    两代科目同一张表：
+    - `cert`：现行合格证 10 个科目，`sort_order` 按业务给定顺序 1–10；
+    - `training`：上一版培训证 10 个老科目，`maps_to` 指向可换成的合格证科目；
+      `deprecated=True`（05 建筑智能化系统工程质量检测）已取消，不进换证候选。
+
+    历史自由文本仍保留在 `pxbm.kmm` 与证书科目行里，本表只约束**新填**的选项。
+    """
+
+    GEN_CERT = "cert"
+    GEN_TRAINING = "training"
+    GEN_CHOICES = [(GEN_CERT, "合格证科目"), (GEN_TRAINING, "培训证科目")]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    code = models.CharField("科目代码", max_length=2)
+    name = models.CharField("科目名称", max_length=60)
+    generation = models.CharField(
+        "科目代际", max_length=8, choices=GEN_CHOICES, default=GEN_CERT
+    )
+    sort_order = models.PositiveSmallIntegerField("排序", default=0)
+    deprecated = models.BooleanField("新标准已取消", default=False)
+    maps_to = models.ManyToManyField(
+        "self",
+        symmetrical=False,
+        blank=True,
+        related_name="mapped_from",
+        verbose_name="可换成的合格证科目",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_subject"
+        verbose_name = "科目主数据"
+        verbose_name_plural = "科目主数据"
+        ordering = ["generation", "sort_order", "code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["generation", "code"], name="uniq_subject_gen_code"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}（已取消）" if self.deprecated else self.name
+
+    @classmethod
+    def cert_subjects(cls):
+        """现行合格证科目（按业务顺序，排除已取消）。"""
+        return cls.objects.filter(generation=cls.GEN_CERT, deprecated=False).order_by(
+            "sort_order", "code"
+        )
+
+    @classmethod
+    def training_subjects(cls):
+        return cls.objects.filter(generation=cls.GEN_TRAINING).order_by("sort_order", "code")
+
+    @classmethod
+    def cert_choices(cls, current_code: str = "", current_name: str = "") -> list[tuple[str, str]]:
+        """下拉选项：现行 10 科目；历史自由文本附在末尾供原样回看。"""
+        choices = [(row.code, row.name) for row in cls.cert_subjects()]
+        if current_name and all(name != current_name for _code, name in choices):
+            choices.append((current_code or "", f"{current_name}（历史科目）"))
+        return choices
+
+    @classmethod
+    def name_of(cls, code: str) -> str:
+        row = cls.objects.filter(generation=cls.GEN_CERT, code=code).first()
+        return row.name if row else ""
+
+    @classmethod
+    def training_choices(cls) -> list[tuple[str, str]]:
+        """换证继续教育专业下拉：培训证 10 个老科目（已取消的标注但不可选）。"""
+        return [(row.name, row.label) for row in cls.training_subjects()]
+
+
+class Unit(models.Model):
+    """单位主数据（来源：演练库 `legacy_row` 的 `DW` 表，不连 Oracle）。
+
+    唯一口径：`dwid` 唯一（老库标识）；`(name, area_code)` 唯一（单位名 + 地区码）。
+    老库同名同地区若有两行，导入保留较早的一行，另一个 dwid 记入 `UnitAlias`，
+    报名与证书按别名仍解析到同一条主数据。
+    """
+
+    SOURCE_LEGACY = "legacy"
+    SOURCE_MANUAL = "manual"
+    SOURCE_CHOICES = [(SOURCE_LEGACY, "老库导入"), (SOURCE_MANUAL, "人工新增")]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    dwid = models.CharField("单位ID（老库 DW.ID）", max_length=36, unique=True)
+    name = models.CharField("单位名称", max_length=300)
+    area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    tax_no = models.CharField("统一社会信用代码", max_length=32, blank=True, default="")
+    address = models.CharField("地址", max_length=300, blank=True, default="")
+    is_active = models.BooleanField("有效", default=True)
+    source = models.CharField(
+        "来源", max_length=8, choices=SOURCE_CHOICES, default=SOURCE_LEGACY
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "enroll_unit"
+        verbose_name = "单位主数据"
+        verbose_name_plural = "单位主数据"
+        ordering = ["area_code", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["name", "area_code"], name="uniq_unit_name_area"
+            )
+        ]
+        indexes = [models.Index(fields=["area_code"], name="idx_eunit_area")]
+
+    def __str__(self) -> str:
+        return f"{self.name}（{self.area_name or self.area_code}）"
+
+
+class UnitAlias(models.Model):
+    """单位主数据的旧标识别名：同名同地区的老库重复行指向同一条主数据。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    unit = models.ForeignKey(
+        Unit,
+        on_delete=models.CASCADE,
+        db_column="unit_id",
+        related_name="aliases",
+        verbose_name="单位主数据",
+    )
+    dwid = models.CharField("旧单位ID", max_length=36, unique=True)
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_unit_alias"
+        verbose_name = "单位旧标识"
+        verbose_name_plural = "单位旧标识"
+
+    def __str__(self) -> str:
+        return f"{self.dwid} → {self.unit.name}"
+
+
+class CityAccount(models.Model):
+    """地市协会账号 → 地区绑定（对应老系统 `MAN.land_ty='dq'` 的地区管理员）。
+
+    未绑定地区的地市账号一律拒绝进入业务页，不允许退化成全省可见。
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="enroll_city",
+        verbose_name="登录账号",
+    )
+    area_code = models.CharField("地区代码", max_length=2)
+    area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    note = models.CharField("备注", max_length=200, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "enroll_city_account"
+        verbose_name = "地市协会绑定"
+        verbose_name_plural = "地市协会绑定"
+
+    def __str__(self) -> str:
+        return f"{self.user} → {self.area_name or self.area_code}"
+
+
 class UnitAccount(models.Model):
     """机构账号 → 单位绑定。
 
-    老系统用 `DW` 表 + 账号口令字段，新系统先只做「一个登录账号对应一个单位」，
-    有了它才能做机构侧的可见性隔离（只能看/改本单位报名）。
+    老系统用 `DW` 表 + 账号口令字段，新系统一个登录账号对应一个单位。
+    `unit` 指向单位主数据（`Unit`），`dwid/dwm/area_*` 是落库时的快照，
+    保存时自动从主数据同步，不再由人工自由填写。
     """
 
     user = models.OneToOneField(
@@ -201,6 +387,15 @@ class UnitAccount(models.Model):
         on_delete=models.CASCADE,
         related_name="enroll_unit",
         verbose_name="登录账号",
+    )
+    unit = models.ForeignKey(
+        Unit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        db_column="unit_id",
+        related_name="accounts",
+        verbose_name="单位主数据",
     )
     dwid = models.CharField("单位ID", max_length=36)
     dwm = models.CharField("单位名称", max_length=300)
@@ -215,6 +410,15 @@ class UnitAccount(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user} → {self.dwm}"
+
+    def save(self, *args, **kwargs):
+        # 绑定了主数据就以主数据为准，快照列只读
+        if self.unit is not None:
+            self.dwid = self.unit.dwid
+            self.dwm = self.unit.name
+            self.area_code = self.unit.area_code
+            self.area_name = self.unit.area_name
+        super().save(*args, **kwargs)
 
 
 class Application(models.Model):
@@ -1501,6 +1705,15 @@ class Certificate(models.Model):
     dwm = models.CharField("单位名称", max_length=300, blank=True, default="")
     area_code = models.CharField("地区代码", max_length=2, blank=True, default="")
     area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
+    unit = models.ForeignKey(
+        Unit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="unit_id",
+        related_name="certificates",
+        verbose_name="单位主数据",
+    )
     # 合格证编号：对外唯一编号（二维码、SOAP pxzbh、换证都认它）
     hgz_no = models.CharField("合格证编号", max_length=32, unique=True)
     # 证书编号：老证历史号（如 浙质检017945），新系统只沿用不取号

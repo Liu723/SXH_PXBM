@@ -1,4 +1,4 @@
-"""根路由。"""
+﻿"""根路由。"""
 
 from django.contrib import admin
 from django.shortcuts import render
@@ -10,7 +10,7 @@ urlpatterns = [
     path("archive/", include("apps.archive.urls")),
     # 老系统 SOAP 兼容层（M3）：/api/v1/association/soap[?wsdl]
     path("api/v1/association/", include("apps.compat.urls")),
-    # 培训报名（M4）：机构填报 + 协会审核
+    # 培训报名（M4）：机构填报 + 协会办理审核
     path("enroll/", include("apps.enrollment.urls")),
     # 报名/审核登录入口（Django 内置 login/logout，默认 LOGIN_URL=/accounts/login/）
     path("accounts/", include("django.contrib.auth.urls")),
@@ -21,7 +21,7 @@ urlpatterns = [
 # 状态页：403 / 404 都走统一模板，不裸抛技术页
 # ---------------------------------------------------------------------------
 def handler403(request, exception=None):
-    return render(request, "enrollment/403.html", status=403)
+    return render(request, "enrollment/403.html", {"exception": exception}, status=403)
 
 
 def handler404(request, exception=None):

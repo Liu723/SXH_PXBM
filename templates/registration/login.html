@@ -25,7 +25,7 @@
   <form class="card" method="post" action="{% url 'login' %}">
     {% csrf_token %}
     <h1>培训报名系统</h1>
-    <div class="muted">机构填报 / 协会审核共用本入口</div>
+    <div class="muted">机构填报 / 协会（地市、省）共用本入口</div>
     {% if form.errors %}<div class="err">账号或密码不正确</div>{% endif %}
     <label for="id_username">账号</label>
     <input id="id_username" name="username" autocomplete="username" autofocus required>

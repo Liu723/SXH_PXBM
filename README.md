@@ -1,4 +1,4 @@
-# SXH_PXBM 培训报名系统
+﻿# SXH_PXBM 培训报名系统
 
 浙江省工程建设质量管理协会培训报名系统的重构工程。当前为 **M1-3 工程骨架**：可启动、可连库、可冒烟，业务模块按方案 §2.1 逐个追加。
 
@@ -202,7 +202,7 @@ Copy-Item .env.example .env
 - 撤证口径：落在 8D65 科目子表 `tableField_lolhb68u` 的 A 类 `selectField_lzqrty1n` / B 类 `selectField_lzqrty1o`，主表状态字段没有「已撤证」；老服务 `views.py` 只读 8D65（L71/L213/L263/L292）与报名信息表单，不读 D943 科目表
 - 性能：`legacy_row.payload` 无索引，首次装载 `MAN` 6.4 万行约 11–14 秒，之后走进程内 TTL 缓存（`COMPAT_CACHE_TTL`，默认 300 秒），实测二次调用 0.02 秒；宜搭查询同样按身份证做 300 秒缓存
 
-## 培训报名：机构填报 → 协会审核（M4 第一段）
+## 培训报名：机构填报 → 协会办理审核（M4 第一段）
 
 入口 `/enroll/`，登录入口 `/accounts/login/`（机构与协会共用；登出 `/accounts/logout/`）。
 
@@ -217,7 +217,22 @@ Copy-Item .env.example .env
 | `enroll_material` | 新表 | 照片以外的证明材料（学历/职称/工作/其他），逐件审核 |
 | `enroll_review` | 新表 | 审核记录：对象（报名单/材料/照片）、结论、理由、依据、审核人、时间 |
 | `enroll_audit` | 新表 | 操作审计：谁、何时、动作、对象、`from_state → to_state`、依据（材料清单 / 公示批次）、IP |
-| `enroll_unit_account` | 新表 | 登录账号 → 单位绑定（可见性隔离靠它，机构只能看本单位 `pxbm.dwid`） |
+| `enroll_unit_account` | 新表 | 登录账号 → 单位绑定（`unit` 指向单位主数据；可见性隔离靠它，机构只能看本单位 `pxbm.dwid`） |
+| `enroll_unit` / `enroll_unit_alias` | 新表 | 单位主数据（`dwid` 唯一、单位名 + 地区码唯一）与老库重复行别名；报名/证书用 `unit` 外键引用 |
+| `enroll_subject` | 新表 | 科目主数据：现行合格证 10 科目 + 培训证 10 个老科目及映射（05 建筑智能化已取消，不进候选） |
+| `enroll_city_account` | 新表 | 地市协会账号 → 地区绑定（未绑定地区拒绝进入业务页） |
+
+**角色三档（2026-12-30 收敛）**
+
+| 角色 | 判定 | 数据范围 | 写动作 |
+|---|---|---|---|
+| 省协会 | `is_staff` / `is_superuser` 后台管理账号 | 全省 | 全部业务 |
+| 地市协会 | 「地市协会」组 + `enroll_city_account.area_code` | 本地区报名 / 证书 / 有本地学员的班级与考试计划 | 只读 |
+| 机构 | 其余登录账号 | 本单位（`UnitAccount.dwid`） | 本单位报名、材料、实操成绩 |
+
+- 地市协会跨地区访问一律 404 / 空集；未绑定地区的账号直接 403 并提示联系省协会绑定；
+- 科目与单位不再手填：报名/编班按 `enroll_subject` 下拉，换证继续教育专业按培训证科目下拉；历史自由文本作为「历史科目」选项保留可查；
+- 单位主数据从演练库 `legacy_row(DW)` 导入（不连 Oracle）：`python manage.py import_legacy_units`（幂等，可回填报名/证书/账号的单位外键）。
 
 **状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
 
@@ -248,8 +263,8 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.test'; .\.venv\Scripts\python.exe m
 - 方案 §4.10「兼容优先」原文不在 `docs/`，本次老表口径以 Oracle 数据字典（`all_tab_columns` + `all_col_comments`）与实测枚举分布为准
 - 老列 `NUMBER` 无精度，`fs`/`fs2` 落 `DECIMAL(8,2)`；`NUMBER` 型 `age2`/`down_n` 落 `INTEGER`——与 Oracle 原始精度不完全等价
 - `PXBM.JG` 实测存在注释里没有的取值 `4`（89 行），来源待业务确认；本科段不写 `jg`
-- 科目代码/名称暂为手填，未接 `CONFIG_PXBM_ALLOW_KM` / `CONFIG_PXBM_KM_CODE_BJ`；班级分配（`PXBM_CLASS` / `pxbm.class_id`）属后续阶段
-- 账号体系仅做「账号→单位绑定 + 协会审核组」，未接统一认证；材料存本地 `MEDIA_ROOT`，未接 OSS
+- 科目改为科目主数据下拉（现行合格证 10 科目），不再手填；历史报名的自由文本以「历史科目」保留；未接 `CONFIG_PXBM_ALLOW_KM` / `CONFIG_PXBM_KM_CODE_BJ`
+- 账号体系为「账号→单位主数据绑定 / 地市协会→地区绑定 / 省协会=后台账号」三档，未接统一认证；材料存本地 `MEDIA_ROOT`，未接 OSS
 
 ## 培训计划、考试计划与成绩（M4 第二段）
 
@@ -404,7 +419,7 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 - 只撤**勾选的类别**（A / B 各自独立），另一类别不受影响；全部类别撤完时证书主表置「已撤证」；
 - 同步删除该人对象存储上的证书 PDF（一人一份，路径按身份证）；下次调用对外接口时按剩余科目重新生成；
 - 变更记录类型沿用宜搭「证书变更记录」既有选项 **`收回`**（不从 18 种之外新增自定义值），内容形如「收回证书：材料检测A（实操抽查不合格）」；
-- 权限：**仅省协会角色**（`CERT_PROVINCE_GROUP`，默认组名「省协会」；超级管理员例外），普通协会审核账号返回 403；
+- 权限：**仅省协会（后台管理账号）**，地市协会与机构返回 403；
 - 留审计：动作 `cert_revoke`，记录撤证前状态、科目、类别与原因；出证动作记 `cert_pdf`。
 
 ### 演练实测（2026-12-29，演练库 `sxh_pxbm_rehearsal`）

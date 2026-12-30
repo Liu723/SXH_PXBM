@@ -1,7 +1,7 @@
-"""报名与审核页面。
+﻿"""报名与审核页面。
 
 机构侧：只能看/改本单位报名（`UnitAccount`），按 `pxbm.dwid` 隔离；
-协会侧：后台管理员或「协会审核」组，能看全部待审并做通过/退回。
+协会侧：省协会（后台管理账号）看全省并办理业务，地市协会按绑定地区只读。
 权限不满足一律 403/404，不在页面上提示「该报名存在但无权限」。
 """
 
@@ -52,7 +52,21 @@ from .models import (
     PxbmClass,
     PxbmPhoto,
     PxbmRegistration,
+    Subject,
 )
+
+# 地市协会账号可访问的页面（只读，且数据按地区收敛）；其余协会页一律 403
+CITY_READABLE_VIEWS = {
+    "review-list",
+    "review-detail",
+    "class-list",
+    "class-detail",
+    "exam-list",
+    "exam-detail",
+    "cert-list",
+    "cert-detail",
+    "cert-changes",
+}
 
 
 def _ip(request) -> str:
@@ -81,22 +95,41 @@ def _org_application(request, pk: str) -> Application:
 
 
 def _association_only(request) -> None:
-    """协会侧页面守卫：机构（及未登录）403；地市协会可读、不可写。
+    """协会侧页面守卫：机构（及未登录）403；地市协会只读本地区、只开放菜单页。
 
     写动作统一走 POST，所以「地市协会只读」在这一处就能兜住；
-    将来要给地市放开某项业务，把对应视图改成 GET 之外的专用校验即可。
+    地市协会未绑定地区直接 403，不退化为全省可见。
     """
     role = services.role_for(request.user)
     if role in ("unit", "anonymous"):
-        raise PermissionDenied("只有协会审核人员可以访问审核台")
-    if request.method != "GET" and not services.can_operate(request.user):
-        raise PermissionDenied("地市协会账号本期只能查看，不能办理业务")
+        raise PermissionDenied("只有协会人员可以访问审核台")
+    if role == "city":
+        services.city_area(request.user)  # 未绑定地区在这里直接 403 并给提示
+        url_name = getattr(getattr(request, "resolver_match", None), "url_name", "")
+        if url_name not in CITY_READABLE_VIEWS:
+            raise PermissionDenied("地市协会账号本期只开放报名审核与证书管理（只读）")
+        if request.method != "GET":
+            raise PermissionDenied("地市协会账号本期只能查看，不能办理业务")
+
+
+def _city_scope(request, queryset, field: str = "area_code"):
+    """地市账号按本地区收敛；省协会保持全量。"""
+    return services.scoped_by_area(queryset, request.user, field)
 
 
 def _readable_application(request, pk: str) -> Application:
-    """文件下载通道：协会能看全部；机构按本单位隔离。"""
-    if services.is_association(request.user):
+    """文件下载通道：省协会能看全部；地市按地区；机构按本单位。"""
+    role = services.role_for(request.user)
+    if role == "province":
         return get_object_or_404(Application.objects.select_related("pxbm"), pk=pk)
+    if role == "city":
+        area_code, _area_name = services.city_area(request.user)
+        application = get_object_or_404(
+            Application.objects.select_related("pxbm"), pk=pk
+        )
+        if (application.pxbm.area_code or "") != area_code:
+            raise Http404("报名不存在")
+        return application
     return _org_application(request, pk)
 
 
@@ -204,11 +237,15 @@ def application_edit(request, pk: str):
         "zc": pxbm.zc,
         "zy": pxbm.zy,
         "km_code": pxbm.km_code,
-        "kmm": pxbm.kmm,
         "is_zs": pxbm.is_zs or "0",
         "bz": pxbm.bz,
     }
-    form = ApplicationForm(request.POST or None, initial=initial)
+    form = ApplicationForm(
+        request.POST or None,
+        initial=initial,
+        current_code=pxbm.km_code or "",
+        current_name=pxbm.kmm or "",
+    )
     if request.method == "POST" and form.is_valid():
         try:
             services.update_application(
@@ -236,7 +273,7 @@ def application_submit(request, pk: str):
     except ValidationError as exc:
         messages.error(request, "；".join(exc.messages))
     else:
-        messages.success(request, "已提交，等待协会审核")
+        messages.success(request, "已提交，等待省协会核定")
     return redirect("enrollment:detail", pk=application.id)
 
 
@@ -260,7 +297,7 @@ def photo_upload(request, pk: str):
     except ValidationError as exc:
         messages.error(request, "；".join(exc.messages))
     else:
-        messages.success(request, "照片已上传，等待协会审核照片")
+        messages.success(request, "照片已上传，等待省协会核定")
     return redirect("enrollment:detail", pk=application.id)
 
 
@@ -317,7 +354,7 @@ def _serve_material(material: Material) -> FileResponse:
     )
 
 
-def _detail_context(application: Application, *, association: bool) -> dict:
+def _detail_context(application: Application, *, association: bool, can_operate=None) -> dict:
     photo = _photo_of(application)
     class_obj = (
         PxbmClass.objects.filter(pk=application.pxbm.class_id).first()
@@ -351,6 +388,8 @@ def _detail_context(application: Application, *, association: bool) -> dict:
         "can_assign": application.state == Application.STATE_APPROVED
         and application.stage in ("", Application.STAGE_ASSIGNED),
         "association": association,
+        # 地市协会只读：详情页不渲染审核动作按钮（视图侧本来就 403）
+        "can_action": association if can_operate is None else can_operate,
         "material_kinds": Material.KIND_CHOICES,
         "back_url": (
             reverse("enrollment:review-list") if association else reverse("enrollment:my-list")
@@ -366,6 +405,7 @@ def review_list(request):
     _association_only(request)
     state = request.GET.get("state") or Application.STATE_SUBMITTED
     queryset = Application.objects.select_related("pxbm", "batch").order_by("-updated_at")
+    queryset = _city_scope(request, queryset, "pxbm__area_code")
     if state != "all":
         queryset = queryset.filter(state=state)
     return render(
@@ -381,10 +421,16 @@ def review_detail(request, pk: str):
     application = get_object_or_404(
         Application.objects.select_related("pxbm", "batch"), pk=pk
     )
+    if services.role_for(request.user) == "city":
+        area_code, _area_name = services.city_area(request.user)
+        if (application.pxbm.area_code or "") != area_code:
+            raise Http404("报名不存在")
     return render(
         request,
         "enrollment/detail.html",
-        _detail_context(application, association=True),
+        _detail_context(
+            application, association=True, can_operate=services.can_operate(request.user)
+        ),
     )
 
 
@@ -461,6 +507,15 @@ def review_photo_decide(request, pk: str):
 # ---------------------------------------------------------------------------
 # 培训编班 / 考试计划 / 成绩（M4 第二段，全部协会人工动作）
 # ---------------------------------------------------------------------------
+def _classes_in_area(area_code: str):
+    """地市范围：有本地区学员的班级（班级本身没有地区列，按学员地区收敛）。"""
+    return PxbmClass.objects.filter(
+        id__in=Application.objects.filter(pxbm__area_code=area_code).values(
+            "pxbm__class_id"
+        )
+    )
+
+
 @login_required
 def class_list(request):
     _association_only(request)
@@ -482,7 +537,11 @@ def class_list(request):
                 messages.success(request, f"已建班级：{class_obj.name}")
                 return redirect("enrollment:class-detail", pk=class_obj.id)
 
-    rows = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")[:200]
+    rows = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")
+    if services.role_for(request.user) == "city":
+        area_code, _area_name = services.city_area(request.user)
+        rows = rows.filter(pk__in=_classes_in_area(area_code).values("pk"))
+    rows = rows[:200]
     return render(
         request,
         "enrollment/classes.html",
@@ -499,25 +558,27 @@ def class_list(request):
 def class_detail(request, pk: str):
     _association_only(request)
     class_obj = get_object_or_404(PxbmClass, pk=pk)
-    members = list(
-        Application.objects.filter(pxbm__class_id=pk)
-        .select_related("pxbm")
-        .order_by("pxbm__xm")
-    )
-    candidate_qs = (
-        Application.objects.filter(
-            state=Application.STATE_APPROVED,
-            pxbm__km_code=class_obj.km_code,
-            pxbm__yyyy=class_obj.yyyy,
-            pxbm__djc=class_obj.djc,
-        )
-        .exclude(pxbm__class_id=pk)
-        .select_related("pxbm")
-        .order_by("pxbm__xm")
-    )
+    area_code = ""
+    if services.role_for(request.user) == "city":
+        area_code, _area_name = services.city_area(request.user)
+        if not Application.objects.filter(
+            pxbm__class_id=pk, pxbm__area_code=area_code
+        ).exists():
+            raise Http404("班级不存在")
+    members_qs = Application.objects.filter(pxbm__class_id=pk)
+    candidates_qs = Application.objects.filter(
+        state=Application.STATE_APPROVED,
+        pxbm__km_code=class_obj.km_code,
+        pxbm__yyyy=class_obj.yyyy,
+        pxbm__djc=class_obj.djc,
+    ).exclude(pxbm__class_id=pk)
+    if area_code:
+        members_qs = members_qs.filter(pxbm__area_code=area_code)
+        candidates_qs = candidates_qs.filter(pxbm__area_code=area_code)
+    members = list(members_qs.select_related("pxbm").order_by("pxbm__xm"))
     candidates = [
         app
-        for app in candidate_qs
+        for app in candidates_qs.select_related("pxbm").order_by("pxbm__xm")
         if app.stage in ("", Application.STAGE_ASSIGNED)
     ]
 
@@ -597,13 +658,20 @@ def exam_list(request):
             messages.success(request, f"已生成考试计划：考场 {plan.kscc.cc_bh}")
             return redirect("enrollment:exam-detail", pk=plan.id)
 
+    classes = PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")
+    rows = ExamPlan.objects.select_related("kscc", "class_obj").order_by("-created_at")
+    if services.role_for(request.user) == "city":
+        area_code, _area_name = services.city_area(request.user)
+        local_classes = _classes_in_area(area_code)
+        classes = classes.filter(pk__in=local_classes.values("pk"))
+        rows = rows.filter(class_obj__in=local_classes)
     return render(
         request,
         "enrollment/exams.html",
         {
             "form": form,
-            "classes": PxbmClass.objects.order_by("-yyyy", "-djc", "km_code", "djq")[:200],
-            "rows": ExamPlan.objects.select_related("kscc", "class_obj").order_by("-created_at")[:200],
+            "classes": classes[:200],
+            "rows": rows[:200],
         },
     )
 
@@ -613,13 +681,19 @@ def exam_detail(request, pk: str):
     _association_only(request)
     plan = get_object_or_404(ExamPlan.objects.select_related("kscc", "class_obj"), pk=pk)
     class_obj = plan.class_obj
+    area_code = ""
+    if services.role_for(request.user) == "city":
+        area_code, _area_name = services.city_area(request.user)
+        if class_obj is None or not Application.objects.filter(
+            pxbm__class_id=class_obj.id, pxbm__area_code=area_code
+        ).exists():
+            raise Http404("考试计划不存在")
     members = []
     if class_obj is not None:
-        members = list(
-            Application.objects.filter(pxbm__class_id=class_obj.id)
-            .select_related("pxbm")
-            .order_by("pxbm__xm")
-        )
+        members_qs = Application.objects.filter(pxbm__class_id=class_obj.id)
+        if area_code:
+            members_qs = members_qs.filter(pxbm__area_code=area_code)
+        members = list(members_qs.select_related("pxbm").order_by("pxbm__xm"))
     latest_score: dict[str, KsglKscjPxz] = {}
     for score in KsglKscjPxz.objects.filter(kscc_id=plan.kscc_id).order_by("addt"):
         latest_score[score.u_id] = score
@@ -673,8 +747,11 @@ def _org_promise(request, pk: str) -> PromiseApplication:
 
 
 def _readable_promise(request, pk: str) -> PromiseApplication:
-    if services.is_association(request.user):
+    role = services.role_for(request.user)
+    if role == "province":
         return get_object_or_404(PromiseApplication.objects.select_related("batch"), pk=pk)
+    if role == "city":
+        raise PermissionDenied("地市协会账号本期不开放实操承诺")
     return _org_promise(request, pk)
 
 
@@ -1010,6 +1087,7 @@ def cert_list(request):
             .count(),
             "can_operate": can_operate,
             "role": services.role_for(request.user),
+            "edu_majors": Subject.training_choices(),
         },
     )
 
@@ -1040,7 +1118,7 @@ def cert_detail(request, hgz_no: str):
             "pending": cert.subjects.filter(
                 state=CertificateSubject.STATE_PRE_ISSUED, kind=CertificateSubject.KIND_CERT
             ).count(),
-            "can_revoke": services.is_province_association(request.user),
+            "can_revoke": services.is_province(request.user),
             "can_operate": services.can_operate(request.user),
         },
     )
@@ -1103,11 +1181,17 @@ def cert_issue(request):
 @require_POST
 def cert_renew(request):
     _association_only(request)
+    edu_major = (request.POST.get("edu_major") or "").strip()
+    if edu_major and not Subject.objects.filter(
+        generation=Subject.GEN_TRAINING, name=edu_major, deprecated=False
+    ).exists():
+        messages.error(request, "继续教育专业请从下拉里选择，已取消的科目不能换证")
+        return redirect("enrollment:cert-list")
     try:
         cert = services.renew_by_education(
             request.POST.get("id_no", ""),
             actor=request.user,
-            edu_major=request.POST.get("edu_major", ""),
+            edu_major=edu_major,
             ip=_ip(request),
         )
     except ValidationError as exc:
@@ -1180,7 +1264,7 @@ def cert_changes(request):
             "sfzhm": sfzhm,
             "total": rows.count(),
             "type_choices": CertificateChange.TYPE_CHOICES,
-            "can_add": services.is_province_association(request.user),
+            "can_add": services.is_province(request.user),
         },
     )
 
@@ -1212,7 +1296,7 @@ def _change_payload(post) -> dict:
 @require_POST
 def cert_change_create(request):
     """省协会手工新增变更记录。"""
-    if not services.is_province_association(request.user):
+    if not services.is_province(request.user):
         raise PermissionDenied("只有省协会可以手工新增变更记录")
     sfzhm = (request.POST.get("sfzhm") or "").strip().upper()
     payload = _change_payload(request.POST)
@@ -1234,7 +1318,7 @@ def cert_change_create(request):
 @require_POST
 def cert_change_import(request):
     """省协会 Excel 导入变更记录（逐行校验，失败行回显）。"""
-    if not services.is_province_association(request.user):
+    if not services.is_province(request.user):
         raise PermissionDenied("只有省协会可以导入变更记录")
     upload = request.FILES.get("file")
     try:
@@ -1365,7 +1449,7 @@ def gen_single_certificate(request):
 @require_POST
 def cert_revoke(request, hgz_no: str):
     """按专业类别撤证：限省协会角色，同步删 PDF、写变更记录与审计。"""
-    if not services.is_province_association(request.user):
+    if not services.is_province(request.user):
         raise PermissionDenied("只有省协会角色可以撤证")
     cert = get_object_or_404(Certificate, hgz_no=hgz_no)
     categories = request.POST.getlist("category") or [request.POST.get("category", "")]
@@ -1484,7 +1568,9 @@ def op_scores(request):
 
 @login_required
 def op_retakes(request):
-    """实操待补考清单：机构只看本单位，协会看全部。"""
+    """实操待补考清单：机构只看本单位，省协会看全部。"""
+    if services.role_for(request.user) == "city":
+        raise PermissionDenied("地市协会账号本期不开放实操待补考")
     association = services.is_association(request.user)
     dwid = "" if association else services.require_unit(request.user).dwid
     rows = services.op_retake_rows(dwid=dwid)
@@ -1646,7 +1732,7 @@ def op_recalls(request):
             "state": state,
             "states": OpRecallItem.STATE_CHOICES,
             "pending": OpRecallItem.objects.filter(state=OpRecallItem.STATE_PENDING).count(),
-            "can_revoke": services.is_province_association(request.user),
+            "can_revoke": services.is_province(request.user),
             "association": True,
         },
     )
@@ -1656,7 +1742,7 @@ def op_recalls(request):
 @require_POST
 def op_recall_execute(request, pk: str):
     """按清单执行撤证：限省协会角色，复用按类别撤证服务。"""
-    if not services.is_province_association(request.user):
+    if not services.is_province(request.user):
         raise PermissionDenied("只有省协会角色可以撤证")
     item = get_object_or_404(
         OpRecallItem.objects.select_related("certificate", "publicity"), pk=pk
@@ -1877,11 +1963,15 @@ def cert_pdf_file(request, sfzhm: str):
     """本地演练后端的证书 PDF 下载口（OSS 后端下不会用到）。
 
     证书 PDF 含姓名、身份证、照片，等同个人证件，不能匿名可取：
-    必须登录且限协会角色。生产对外接口返回的是 OSS 600 秒预签名地址，
-    不经过这个站内下载口。
+    必须登录且限协会侧；地市协会只能下载本地区的证书。生产对外接口返回的是
+    OSS 600 秒预签名地址，不经过这个站内下载口。
     """
     if not services.is_association(request.user):
         raise PermissionDenied("只有协会人员可以下载证书 PDF")
+    if services.role_for(request.user) == "city":
+        value = (sfzhm or "").strip().upper()
+        if not services.certificates_for(request.user).filter(sfzhm=value).exists():
+            raise Http404("证书 PDF 不存在")
     storage = cert_storage.get_storage()
     if not isinstance(storage, cert_storage.LocalCertificateStorage):
         raise Http404("证书 PDF 由对象存储直出")

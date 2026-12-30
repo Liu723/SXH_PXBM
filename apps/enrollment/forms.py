@@ -1,10 +1,16 @@
-"""报名表单：只收机构侧要填的核心列，其余老表列由服务层补。"""
+"""报名表单：只收机构侧要填的核心列，其余老表列由服务层补。
+
+科目一律从科目主数据（`enrollment.Subject`）下拉选择；历史报名里不在主数据的
+自由文本仍作为「历史科目」选项保留，仅供原样回看，不再作为新填口径。
+"""
 
 from __future__ import annotations
 
 from django import forms
 from django.conf import settings
 from django.core.validators import FileExtensionValidator
+
+from .models import Subject
 
 
 def _too_large(upload, limit: int) -> bool:
@@ -15,6 +21,20 @@ def _mb(limit: int) -> str:
     return f"{limit // (1024 * 1024)} MB"
 
 
+def _subject_choices(current_code: str = "", current_name: str = "") -> tuple[list, dict]:
+    """现行科目选项 + 历史值兜底；返回 (choices, 代码→原名) 便于回填。"""
+    rows = [(row.code, row.name) for row in Subject.cert_subjects()]
+    names = dict(rows)
+    choices = [(code, name) for code, name in rows]
+    if current_name and not any(name == current_name for name in names.values()):
+        code = current_code or ""
+        # 同代码已对应现行科目时不追加，避免一个 value 两个选项
+        if code not in names:
+            choices.append((code, f"{current_name}（历史科目）"))
+            names[code] = current_name
+    return choices, names
+
+
 class ApplicationForm(forms.Form):
     xm = forms.CharField(max_length=32, label="姓名")
     xb = forms.ChoiceField(choices=[("男", "男"), ("女", "女")], label="性别")
@@ -22,14 +42,19 @@ class ApplicationForm(forms.Form):
     xl = forms.CharField(max_length=60, required=False, label="学历")
     zc = forms.CharField(max_length=36, required=False, label="职称")
     zy = forms.CharField(max_length=60, required=False, label="专业")
-    km_code = forms.CharField(max_length=2, label="科目代码")
-    kmm = forms.CharField(max_length=60, label="科目名称")
+    km_code = forms.ChoiceField(label="报考科目", choices=[])
     is_zs = forms.ChoiceField(
         choices=[("0", "不住宿"), ("1", "住宿")], initial="0", label="是否住宿"
     )
     bz = forms.CharField(max_length=200, required=False, label="备注")
 
+    def __init__(self, *args, current_code: str = "", current_name: str = "", **kwargs):
+        super().__init__(*args, **kwargs)
+        choices, self._subject_names = _subject_choices(current_code, current_name)
+        self.fields["km_code"].choices = choices
+
     def as_payload(self) -> dict:
+        code = self.cleaned_data["km_code"]
         return {
             "xm": self.cleaned_data["xm"],
             "xb": self.cleaned_data["xb"],
@@ -37,8 +62,8 @@ class ApplicationForm(forms.Form):
             "xl": self.cleaned_data.get("xl", ""),
             "zc": self.cleaned_data.get("zc", ""),
             "zy": self.cleaned_data.get("zy", ""),
-            "km_code": self.cleaned_data["km_code"],
-            "kmm": self.cleaned_data["kmm"],
+            "km_code": code,
+            "kmm": self._subject_names.get(code, ""),
             "is_zs": self.cleaned_data.get("is_zs", "0"),
             "bz": self.cleaned_data.get("bz", ""),
         }
@@ -91,10 +116,9 @@ class MaterialForm(forms.Form):
 
 
 class ClassForm(forms.Form):
-    """新建培训班级（老表 `pxbm_class`）。"""
+    """新建培训班级（老表 `pxbm_class`）。科目同样取科目主数据。"""
 
-    km_code = forms.CharField(max_length=2, label="科目代码")
-    kmm = forms.CharField(max_length=100, label="科目名称")
+    km_code = forms.ChoiceField(label="科目", choices=[])
     t1 = forms.DateTimeField(
         required=False,
         label="培训开始",
@@ -110,10 +134,16 @@ class ClassForm(forms.Form):
     pxdd = forms.CharField(max_length=300, required=False, label="培训地点")
     djq = forms.CharField(max_length=2, required=False, label="期次（留空自动排）")
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        choices, self._subject_names = _subject_choices()
+        self.fields["km_code"].choices = choices
+
     def as_payload(self) -> dict:
+        code = self.cleaned_data["km_code"]
         return {
-            "km_code": self.cleaned_data["km_code"].strip(),
-            "kmm": self.cleaned_data["kmm"].strip(),
+            "km_code": code,
+            "kmm": self._subject_names.get(code, ""),
             "t1": self.cleaned_data.get("t1"),
             "t2": self.cleaned_data.get("t2"),
             "pxdd": (self.cleaned_data.get("pxdd") or "").strip(),

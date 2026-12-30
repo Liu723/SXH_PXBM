@@ -31,6 +31,7 @@ from .models import (
     CertificateChange,
     CertificateNumberLedger,
     CertificateSubject,
+    CityAccount,
     EduBatch,
     EduEnrollment,
     EduTask,
@@ -50,15 +51,18 @@ from .models import (
     PxbmPhoto,
     PxbmRegistration,
     ReviewRecord,
+    Unit,
     UnitAccount,
+    UnitAlias,
     new_id,
 )
 from . import cert_pdf, cert_storage, legacy_major
 
-ASSOCIATION_GROUP = "协会审核"
-# 地市协会（预留）：对应老系统 MAN.land_ty='dq' 的地区管理员，按 area_code 看本市数据；
-# 位于机构与省协会之间，本期只读（不开放审核、发证、撤证等写动作）。
-CITY_ASSOCIATION_GROUP = "地市协会"
+# 角色只有三档（2026-12-30 收敛）：省协会 / 地市协会 / 机构。
+# 省协会 = 后台管理账号（is_staff / is_superuser），全站唯一写入口，不做内部分权；
+# 地市协会 = 「地市协会」组 + 绑定地区，按 area_code 只读本市数据；
+# 机构 = 其余登录账号，按绑定单位看本单位数据。
+CITY_ASSOCIATION_GROUP = settings.CITY_ASSOCIATION_GROUP
 
 STATE_TO_ZT = {
     Application.STATE_DRAFT: PxbmRegistration.ZT_REGISTERED,
@@ -82,50 +86,41 @@ def _in_groups(user, names) -> bool:
 
 
 def role_for(user) -> str:
-    """账号角色：unit / city / association / province / anonymous。
+    """账号角色：province / city / unit / anonymous。
 
-    优先级 province > association > city > unit，与老系统按 MAN.land_ty 分流
-    登录框架（xh→协会、jcdw→机构、dq→地区）的做法一致。
+    三档口径（2026-12-30 收敛）：
+    - province：后台管理账号（is_superuser / is_staff），全省数据 + 全部写动作；
+    - city：「地市协会」组，按绑定地区只读本市数据；
+    - unit：其余登录账号，按绑定单位看本单位数据。
+
+    与老系统按 `MAN.land_ty` 分流登录框架（xh→协会、dq→地区、jcdw→机构）一致。
     """
     if not getattr(user, "is_authenticated", False):
         return "anonymous"
-    if user.is_superuser or _in_groups(user, {settings.CERT_PROVINCE_GROUP}):
+    if user.is_superuser or user.is_staff:
         return "province"
-    if user.is_staff or _in_groups(user, {ASSOCIATION_GROUP}):
-        return "association"
     if _in_groups(user, {CITY_ASSOCIATION_GROUP}):
         return "city"
     return "unit"
 
 
 def is_association(user) -> bool:
-    """协会侧读权限：后台管理员、「协会审核」「省协会」「地市协会」组。"""
-    if not getattr(user, "is_authenticated", False):
-        return False
-    if user.is_staff:
-        return True
-    return _in_groups(
-        user, {ASSOCIATION_GROUP, settings.CERT_PROVINCE_GROUP, CITY_ASSOCIATION_GROUP}
-    )
+    """协会侧读权限：省协会（后台账号）与地市协会。"""
+    return role_for(user) in ("province", "city")
 
 
 def is_city_association(user) -> bool:
-    """地市协会账号：仅当没有更高角色时成立（见 role_for 的优先级）。"""
     return role_for(user) == "city"
 
 
-def is_province_association(user) -> bool:
-    """省协会角色：撤证、收回类动作只对省协会开放（超级管理员除外）。"""
-    if not getattr(user, "is_authenticated", False):
-        return False
-    if user.is_superuser:
-        return True
-    return user.groups.filter(name=settings.CERT_PROVINCE_GROUP).exists()
+def is_province(user) -> bool:
+    """省协会角色：后台管理账号，独占撤证、变更台账写入等动作。"""
+    return role_for(user) == "province"
 
 
 def can_operate(user) -> bool:
-    """协会侧写权限：地市协会本期只读，不参与审核、发证、撤证等写动作。"""
-    return role_for(user) in ("association", "province")
+    """写权限：只归省协会（后台管理账号）；地市协会本期只读。"""
+    return role_for(user) == "province"
 
 
 def unit_for(user) -> UnitAccount | None:
@@ -142,11 +137,52 @@ def require_unit(user) -> UnitAccount:
     return unit
 
 
+def city_account_for(user):
+    """地市协会账号绑定的地区；机构/省协会返回 None。"""
+    if not getattr(user, "is_authenticated", False):
+        return None
+    return CityAccount.objects.filter(user=user).first()
+
+
+def city_area(user) -> tuple[str, str]:
+    """地市账号的 (地区代码, 地区名称)。
+
+    没绑定地区直接 403：不允许在缺省情况下退化成全省可见。
+    """
+    account = city_account_for(user)
+    if account is None or not account.area_code:
+        raise PermissionDenied(
+            "地市协会账号还没有绑定地区，无法进入业务页；请联系省协会在后台绑定后再使用"
+        )
+    return account.area_code, account.area_name
+
+
+def scoped_by_area(queryset, user, field: str = "area_code"):
+    """地市账号按本地区收敛；省协会与机构保持原查询。"""
+    if role_for(user) == "city":
+        area_code, _area_name = city_area(user)
+        return queryset.filter(**{field: area_code})
+    return queryset
+
+
+def unit_by_dwid(dwid: str):
+    """按老库单位ID取主数据，兼容同名同地区重复行的旧标识（`UnitAlias`）。"""
+    value = (dwid or "").strip()
+    if not value:
+        return None
+    unit = Unit.objects.filter(dwid=value).first()
+    if unit is not None:
+        return unit
+    alias = UnitAlias.objects.select_related("unit").filter(dwid=value).first()
+    return alias.unit if alias else None
+
+
 def certificates_for(user):
     """后台证书查询的数据范围（登录后按角色收敛）。
 
     - 机构：只看本单位持证人员（证书登记单位是本机构，或该人报名过本机构）；
-    - 地市协会 / 协会审核 / 省协会：看全量（地市本期不做 area_code 过滤）；
+    - 地市协会：只看本地区证书（按 `Certificate.area_code`，跨地区即空集）；
+    - 省协会（后台账号）：全量；
     - 未登录：空集（页面本身还有 `login_required` 兜底）。
     """
     queryset = Certificate.objects.all()
@@ -159,6 +195,9 @@ def certificates_for(user):
             "sfzhm", flat=True
         )
         queryset = queryset.filter(Q(dwid=unit.dwid) | Q(sfzhm__in=sfzhm))
+    elif role == "city":
+        area_code, _area_name = city_area(user)
+        queryset = queryset.filter(area_code=area_code)
     return queryset
 
 
@@ -269,6 +308,7 @@ def create_application(*, actor, batch, data: dict, ip: str = "") -> Application
         area_name=unit.area_name,
         dwid=unit.dwid,
         dwm=unit.dwm,
+        unit=unit.unit,
         addt=timezone.now(),
         zt=PxbmRegistration.ZT_REGISTERED,
     )
@@ -1476,6 +1516,7 @@ def _pre_issue_one(
             dwm=(dwm or "")[:300],
             area_code=(area_code or "")[:2],
             area_name=(area_name or "")[:36],
+            unit=unit_by_dwid(dwid or ""),
             hgz_no=allocated,
             source=source,
         )
@@ -3202,6 +3243,7 @@ def import_prev_subjects(persons, *, actor=None, ip: str = "") -> dict:
                 dwm=(person.get("dwm") or "")[:300],
                 area_code=(person.get("area_code") or "")[:2],
                 area_name=(person.get("area_name") or "")[:36],
+                unit=unit_by_dwid(person.get("dwid") or ""),
                 hgz_no=prev_no,
                 cert_no=prev_no,
                 source=Certificate.SOURCE_LEGACY,
