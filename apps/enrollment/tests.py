@@ -3406,7 +3406,7 @@ class CertificateStateMachineTests(TestCase):
 
 
 class BackfillCertificateAreaTests(TestCase):
-    """证书地区码回填：按单位地区码补；单位缺失或无地区码归 13 其它；只补空值。"""
+    """证书地区码回填：自身单位 → 老人员表(MAN)→DW → 13 其它；只补空值与 13。"""
 
     @classmethod
     def setUpTestData(cls):
@@ -3419,49 +3419,89 @@ class BackfillCertificateAreaTests(TestCase):
         cls.nb = Unit.objects.create(
             dwid="DW-BF-NB", name="宁波回填检测有限公司", area_code="04", area_name="宁波"
         )
+        cls.sx = Unit.objects.create(
+            dwid="DW-BF-SX", name="绍兴回填检测有限公司", area_code="05", area_name="绍兴"
+        )
         UnitAlias.objects.create(unit=cls.nb, dwid="DW-BF-OLD")
+
+        def man(rowid, sfzhm, dwid, addt, **extra):
+            payload = {"SFZHM": sfzhm, "DWID": dwid, "ADDT": addt}
+            payload.update(extra)
+            LegacyRow.objects.create(
+                source_table="MAN", source_rowid=rowid, row_hash=f"h-{rowid}", payload=payload
+            )
+
+        # 同一人两条历史：旧单位在绍兴、新单位在宁波 → 必须按 ADDT 取最新（宁波）
+        man("M1", "330101198001010022", "DW-BF-SX", "2016-10-11 10:27:21")
+        man("M2", "330101198001010022", "DW-BF-NB", "2022-11-25 09:52:57")
+        # 人员表里的单位没有地区码
+        man("M3", "330101198001010033", "DW-BF-NONE", "2020-01-01 00:00:00")
+        # 标了删除的较新行不参与，取剩下的绍兴
+        man("M4", "330101198001010077", "DW-BF-NB", "2023-01-01 00:00:00", IS_MAY_DEL="1")
+        man("M5", "330101198001010077", "DW-BF-SX", "2016-10-11 10:27:21")
 
     def _cert(self, sfzhm, hgz_no, **kwargs):
         return Certificate.objects.create(sfzhm=sfzhm, xm="回填", hgz_no=hgz_no, **kwargs)
 
-    def test_backfill_from_unit_and_fallback(self):
+    def test_backfill_from_unit_person_and_fallback(self):
         by_fk = self._cert("330101198001010011", "浙质检091001", unit=self.hz)
-        by_alias = self._cert("330101198001010022", "浙质检091002", dwid="DW-BF-OLD")
-        no_area = self._cert("330101198001010033", "浙质检091003", unit=self.no_area)
-        missing = self._cert("330101198001010044", "浙质检091004", dwid="DW-NOT-EXIST")
+        by_alias = self._cert("330101198001010066", "浙质检091002", dwid="DW-BF-OLD")
+        from_person = self._cert("330101198001010022", "浙质检091003")
+        rescued = self._cert(
+            "330101198001010077", "浙质检091004", area_code="13", area_name="其它"
+        )
+        no_area = self._cert(
+            "330101198001010033", "浙质检091005", area_code="13", area_name="其它"
+        )
+        missing = self._cert("330101198001010044", "浙质检091006")
         kept = self._cert(
-            "330101198001010055", "浙质检091005", area_code="02", area_name="湖州"
+            "330101198001010055", "浙质检091007", area_code="02", area_name="湖州"
         )
 
         out = StringIO()
         call_command("backfill_certificate_area", stdout=out)
-        self.assertIn("按单位回填 2 条", out.getvalue())
-        self.assertIn("归入 13/其它 2 条", out.getvalue())
+        text = out.getvalue()
+        self.assertIn("按单位回填 2 条", text)
+        self.assertIn("按人员表回填 2 条", text)
+        self.assertIn("其中从 13 其它救回 1 条", text)
+        self.assertIn("人员表查不到 1 条", text)
+        self.assertIn("对应单位无地区码 1 条", text)
+        self.assertIn("仍归 13/其它 2 条", text)
 
         by_fk.refresh_from_db()
         self.assertEqual((by_fk.area_code, by_fk.area_name), ("01", "杭州"))
-        self.assertEqual(by_fk.unit_id, self.hz.id)
 
         by_alias.refresh_from_db()
         self.assertEqual((by_alias.area_code, by_alias.area_name), ("04", "宁波"))
-        self.assertEqual(by_alias.unit_id, self.nb.id)
 
+        # 人员表两条历史：按 ADDT 取最新（宁波），不取先落库的绍兴
+        from_person.refresh_from_db()
+        self.assertEqual((from_person.area_code, from_person.area_name), ("04", "宁波"))
+
+        # 从 13/其它 救回：较新的那条标了删除，取剩下的绍兴
+        rescued.refresh_from_db()
+        self.assertEqual((rescued.area_code, rescued.area_name), ("05", "绍兴"))
+
+        # 人员表单位无地区码 / 人员表查不到 → 仍是 13/其它
         for cert in (no_area, missing):
             cert.refresh_from_db()
             self.assertEqual((cert.area_code, cert.area_name), ("13", "其它"))
 
+        # 已有其它地区码的不动
         kept.refresh_from_db()
         self.assertEqual((kept.area_code, kept.area_name), ("02", "湖州"))
 
-        # 幂等：重跑没有可回填的证书
+        # 幂等：重跑没有可回填的证书，13 其它不再增加
         out = StringIO()
         call_command("backfill_certificate_area", stdout=out)
-        self.assertIn("空白地区码证书 0 条", out.getvalue())
+        self.assertIn("从 13 其它救回 0 条", out.getvalue())
+        self.assertEqual(Certificate.objects.filter(area_code="13").count(), 2)
 
     def test_dry_run_does_not_write(self):
-        cert = self._cert("330101198001010066", "浙质检091006", dwid="DW-NOT-EXIST")
+        cert = self._cert("330101198001010088", "浙质检091007", dwid="DW-NOT-EXIST")
         out = StringIO()
         call_command("backfill_certificate_area", "--dry-run", stdout=out)
-        self.assertIn("归入 13/其它 1 条", out.getvalue())
+        self.assertIn("--dry-run", out.getvalue())
+        self.assertIn("人员表查不到 1 条", out.getvalue())
         cert.refresh_from_db()
         self.assertEqual(cert.area_code, "")

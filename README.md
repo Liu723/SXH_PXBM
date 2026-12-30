@@ -233,7 +233,7 @@ Copy-Item .env.example .env
 - 地市协会跨地区访问一律 404 / 空集；未绑定地区的账号直接 403 并提示联系省协会绑定；
 - 科目与单位不再手填：报名/编班按 `enroll_subject` 下拉，换证继续教育专业按培训证科目下拉；历史自由文本作为「历史科目」选项保留可查；
 - 单位主数据从演练库 `legacy_row(DW)` 导入（不连 Oracle）：`python manage.py import_legacy_units`（幂等，可回填报名/证书/账号的单位外键）；
-- 证书地区码空白时按登记单位回填：`python manage.py backfill_certificate_area`（只补空值，单位缺失或无地区码统一归 `13 其它`；幂等，支持 `--dry-run`）。
+- 证书地区码回填：`python manage.py backfill_certificate_area`。链路是「证书自身单位 → 老人员表 `legacy_row(MAN)` 按身份证取**最新有效**单位的 `DWID` → `DW` 地区码 → `13 其它` 兜底」；只处理空值与 `13 其它`，幂等，支持 `--dry-run`；命令末尾会打印只读核对（证书地区与单位地区/人员表地区不一致的条数，属「老证发证地区」与「单位现地区」的口径差，不自动改写）。
 
 **状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
 
