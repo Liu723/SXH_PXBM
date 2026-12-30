@@ -39,6 +39,8 @@ FORM = {
     "content": "textareaField_ltnqcekx",
 }
 TYPE_BY_TEXT = {label: code for code, label in CertificateChange.TYPE_CHOICES}
+# 表单里「单位整体变更」有 1 行写成简写「单位整体」，归入同一 code，不另造类型
+TYPE_ALIASES = {"单位整体": CertificateChange.TYPE_UNIT_OVERALL}
 CST = dt_timezone(timedelta(hours=8))
 EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
 
@@ -148,9 +150,9 @@ class Command(BaseCommand):
             if len(sfzhm) != 18:
                 self._skip("身份证非 18 位", f"{_text(row.get(FORM['xm']))} {sfzhm!r}")
                 continue
-            change_type = TYPE_BY_TEXT.get(type_text)
+            change_type = TYPE_BY_TEXT.get(type_text) or TYPE_ALIASES.get(type_text)
             if not change_type:
-                self._skip("变更类型不在 17 种内", f"{sfzhm} {type_text!r}")
+                self._skip("变更类型不在 18 种内", f"{sfzhm} {type_text!r}")
                 continue
             if change_date is None:
                 self._skip("无变更日期", f"{sfzhm} {type_text}")

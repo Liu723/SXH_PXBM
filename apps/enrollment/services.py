@@ -2176,7 +2176,7 @@ def execute_op_recall(
 # 证书变更记录与扫码页（M7）
 #
 # 口径来自宜搭「证书变更记录」表单 `FORM-73E91A6EB357447E88501189E6CB0732Q9VA`：
-# - 类型枚举 17 个（与 `CertificateChange.TYPE_CHOICES` 一一对应）；
+# - 类型枚举 18 个（与 `CertificateChange.TYPE_CHOICES` 一一对应）；
 # - 主查询键是身份证号，扫码页按变更日期**升序**；
 # - `content` 存可读摘要，`CertificateChange.preview` 输出 `{date,type,content}`；
 # - 省协会手工新增与 Excel 导入都只落本库，不回写宜搭。
@@ -2250,6 +2250,7 @@ def _build_change_content(
         return content
     if change_type in (
         CertificateChange.TYPE_INSTITUTION_NAME,
+        CertificateChange.TYPE_UNIT_OVERALL,
         CertificateChange.TYPE_TRANSFER,
         CertificateChange.TYPE_UNIT_MERGE,
         CertificateChange.TYPE_UNIT_SPLIT,
@@ -2278,7 +2279,11 @@ def _validate_change_fields(
     """按类型校验必填字段（与宜搭表单的显隐规则一致）。"""
     if (
         change_type
-        in (CertificateChange.TYPE_INSTITUTION_NAME, CertificateChange.TYPE_TRANSFER)
+        in (
+            CertificateChange.TYPE_INSTITUTION_NAME,
+            CertificateChange.TYPE_UNIT_OVERALL,
+            CertificateChange.TYPE_TRANSFER,
+        )
         and not new_unit
     ):
         raise ValidationError("机构变更类记录必须填「变更机构」")
@@ -2318,7 +2323,7 @@ def record_cert_change(
     if not ID_CARD_PATTERN.match(value):
         raise ValidationError("身份证号必须是 18 位（末位可为 X）")
     if change_type not in dict(CertificateChange.TYPE_CHOICES):
-        raise ValidationError("变更类型必须是宜搭表单里的 17 种之一")
+        raise ValidationError("变更类型必须是宜搭表单里的 18 种之一")
     _validate_change_fields(
         change_type,
         new_unit=new_unit,

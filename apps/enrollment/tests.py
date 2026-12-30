@@ -1732,7 +1732,7 @@ class OpAssessmentTests(TestCase):
 
 
 class CertificateChangeTests(TestCase):
-    """M7：变更记录 17 种枚举、手工新增/Excel 导入、扫码页四分区与冻结文案。"""
+    """M7：变更记录 18 种枚举、手工新增/Excel 导入、扫码页四分区与冻结文案。"""
 
     @classmethod
     def setUpTestData(cls):
@@ -1774,7 +1774,7 @@ class CertificateChangeTests(TestCase):
     def test_type_enum_matches_yida_form(self):
         values = [value for value, _ in CertificateChange.TYPE_CHOICES]
         labels = [label for _, label in CertificateChange.TYPE_CHOICES]
-        self.assertEqual(len(values), 17)
+        self.assertEqual(len(values), 18)
         self.assertEqual(
             labels,
             [
@@ -1795,10 +1795,15 @@ class CertificateChangeTests(TestCase):
                 "离职",
                 "变更记录隐藏",
                 "营业场所变更",
+                "单位整体变更",
             ],
         )
-        # 扫码页只认 4 种分区映射
-        self.assertEqual(len(CertificateChange.SECTION_MAP), 4)
+        # 扫码页 5 种类型映射到 3 个分区；单位整体变更与机构名称变更同块、同文案
+        self.assertEqual(len(CertificateChange.SECTION_MAP), 5)
+        self.assertEqual(
+            CertificateChange.SECTION_MAP[CertificateChange.TYPE_UNIT_OVERALL],
+            (CertificateChange.SECTION_INSTITUTION, "整体变更"),
+        )
 
     def test_manual_add_writes_preview_json_and_audit(self):
         cert = self._cert()

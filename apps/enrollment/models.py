@@ -1682,9 +1682,10 @@ class CertificateChange(models.Model):
     只读宜搭、不反向回写（宜搭侧仍由人工编辑后导入）。
     """
 
-    # 变更类型：与宜搭 `selectField_loli9d0f` 的 17 个选项逐一对应，
-    # 中文即显示值（`TYPE_CHOICES` 的顺序与表单配置顺序一致）。
-    # 交接文档写「18 种」，但表单与文档 §4.2 均只列出 17 个，以表单为准。
+    # 变更类型：与宜搭 `selectField_loli9d0f` 的 18 个选项对应，
+    # 中文即显示值（前 17 项顺序与表单配置顺序一致，第 18 项追加在后）。
+    # 前 17 项来自表单 `dataSource` 与交接文档 §4.2；第 18 项「单位整体变更」由业务
+    # 2026-12-30 确认（表单数据里 9 行用全称、1 行写简写「单位整体」，导入时归入同一 code）。
     TYPE_ADD_SUBJECT = "add_subject"
     TYPE_HIDE_CERT = "hide_cert"
     TYPE_PENDING_CHECK = "pending_check"
@@ -1702,6 +1703,7 @@ class CertificateChange(models.Model):
     TYPE_RESIGN = "resign"
     TYPE_HIDE_RECORD = "hide_record"
     TYPE_BUSINESS_PLACE = "business_place"
+    TYPE_UNIT_OVERALL = "unit_overall"
     TYPE_CHOICES = [
         (TYPE_ADD_SUBJECT, "增加专业类别"),
         (TYPE_HIDE_CERT, "隐证"),
@@ -1720,15 +1722,18 @@ class CertificateChange(models.Model):
         (TYPE_RESIGN, "离职"),
         (TYPE_HIDE_RECORD, "变更记录隐藏"),
         (TYPE_BUSINESS_PLACE, "营业场所变更"),
+        (TYPE_UNIT_OVERALL, "单位整体变更"),
     ]
 
     # 扫码页只把 4 种类型渲染成结构化区块，其余类型只进「预览」全量列表。
-    # 值是 (目标列表, 页面显示的 type)。
+    # 值是 (目标列表, 页面显示的 type)。「单位整体变更」与「机构名称变更」同口径，
+    # 都进机构分区、页面都显示「整体变更」（现网 4 分区里机构块的固定文案）。
     SECTION_INSTITUTION = "institution_records"
     SECTION_PLACE = "place_records"
     SECTION_EDUCATION = "next_education_records"
     SECTION_MAP = {
         TYPE_INSTITUTION_NAME: (SECTION_INSTITUTION, "整体变更"),
+        TYPE_UNIT_OVERALL: (SECTION_INSTITUTION, "整体变更"),
         TYPE_TRANSFER: (SECTION_INSTITUTION, "人员流动"),
         TYPE_PLACE: (SECTION_PLACE, "从业场所变更"),
         TYPE_EDUCATION: (SECTION_EDUCATION, "继续教育"),
