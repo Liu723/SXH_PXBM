@@ -1484,6 +1484,116 @@ def _record_cert_change(
     return change
 
 
+# ---------------------------------------------------------------------------
+# 证书状态机（2026-12-30 收敛）
+#
+# 预发证、发证、继续教育换证、按身份证重出证、撤证五个入口以前各自改
+# `CertificateSubject.state` / `Certificate.state`，加锁与判定散落在五处。现在统一收口到
+# `transition_certificate_subject`：
+#   - 事务内 `select_for_update` **重读**科目行，不信调用方手里的旧对象；
+#   - 按转移表判定，非法转移一律 `ValidationError`；
+#   - 目标状态与当前相同视为幂等重跑，不写库、不写审计；
+#   - 状态落库后由 `_settle_certificate_state` 按「还有没有未撤科目」收敛证书主表。
+#
+# 状态覆盖：待发证 → 已发证 → 已撤证；已发证 --换证（沿用编号）--> 已发证。
+# 「待发证」是新建科目行的初始态（预发证建行时直接落），不是一次转移；
+# 重跑预发证时已发证/已撤证的行原样保留，不退回、不复活。
+# ---------------------------------------------------------------------------
+CERT_ACTION_PRE_ISSUE = "pre_issue"
+CERT_ACTION_ISSUE = "issue"
+CERT_ACTION_RENEW = "renew"
+CERT_ACTION_REVOKE = "revoke"
+
+CERT_ACTION_NAMES = {
+    CERT_ACTION_PRE_ISSUE: "预发证",
+    CERT_ACTION_ISSUE: "发证",
+    CERT_ACTION_RENEW: "换证",
+    CERT_ACTION_REVOKE: "撤证",
+}
+
+# 动作 → {源状态: 目标状态}；表里没有的组合即非法转移
+SUBJECT_STATE_MACHINE = {
+    CERT_ACTION_PRE_ISSUE: {
+        CertificateSubject.STATE_PRE_ISSUED: CertificateSubject.STATE_PRE_ISSUED,
+        CertificateSubject.STATE_ISSUED: CertificateSubject.STATE_ISSUED,
+        CertificateSubject.STATE_REVOKED: CertificateSubject.STATE_REVOKED,
+    },
+    # 发证只推进「待发证」行；已发证不重复发，已撤证是终态
+    CERT_ACTION_ISSUE: {
+        CertificateSubject.STATE_PRE_ISSUED: CertificateSubject.STATE_ISSUED,
+    },
+    # 换证/重出证沿用编号：已发证自转（幂等），待发证的科目顺带发出
+    CERT_ACTION_RENEW: {
+        CertificateSubject.STATE_PRE_ISSUED: CertificateSubject.STATE_ISSUED,
+        CertificateSubject.STATE_ISSUED: CertificateSubject.STATE_ISSUED,
+    },
+    # 撤证：待发证/已发证 → 已撤证；已撤证不能重复撤
+    CERT_ACTION_REVOKE: {
+        CertificateSubject.STATE_PRE_ISSUED: CertificateSubject.STATE_REVOKED,
+        CertificateSubject.STATE_ISSUED: CertificateSubject.STATE_REVOKED,
+    },
+}
+
+
+def _settle_certificate_state(cert: Certificate) -> str:
+    """证书主表状态按科目行收敛：还有未撤科目 → 有效，全部撤完 → 已撤证。"""
+    alive = cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED).exists()
+    wanted = Certificate.STATE_VALID if alive else Certificate.STATE_REVOKED
+    if cert.state != wanted:
+        cert.state = wanted
+        cert.save(update_fields=["state", "updated_at"])
+    return wanted
+
+
+def transition_certificate_subject(
+    subject: CertificateSubject,
+    action: str,
+    *,
+    now=None,
+    source: str = "",
+) -> tuple[CertificateSubject, bool]:
+    """证书科目状态转移的**唯一入口**，返回 (加锁后的行, 状态是否真的变了)。
+
+    调用方可以传任何旧对象：函数在事务里按主键 `select_for_update` 重读，
+    并发抢同一张证时后到的调用看到的是已提交状态，非法转移直接报错，
+    不会用旧快照覆盖别人的结果。
+    """
+    if action not in SUBJECT_STATE_MACHINE:
+        raise ValidationError(f"未知的证书动作：{action}")
+    with transaction.atomic():
+        locked = (
+            CertificateSubject.objects.select_for_update()
+            .select_related("certificate", "application")
+            .get(pk=subject.pk)
+        )
+        from_state = locked.state
+        to_state = SUBJECT_STATE_MACHINE[action].get(from_state)
+        if to_state is None:
+            raise ValidationError(
+                f"证书「{locked.certificate.hgz_no}」科目「{locked.display_name}」"
+                f"当前是「{locked.get_state_display()}」，不能执行「{CERT_ACTION_NAMES[action]}」"
+            )
+
+        fields: list[str] = []
+        if to_state != from_state:
+            locked.state = to_state
+            fields.append("state")
+        if action in (CERT_ACTION_ISSUE, CERT_ACTION_RENEW):
+            # 发证/换证都要刷新发证时间；换证是自转，只有时间是新的
+            locked.issued_at = now or timezone.now()
+            fields.append("issued_at")
+        if source:
+            locked.source = source
+            fields.append("source")
+        if not fields:
+            # 幂等重跑（如预发证碰到已发证/已撤证的行）：原样返回，不写库
+            return locked, False
+
+        locked.save(update_fields=fields + ["updated_at"])
+        _settle_certificate_state(locked.certificate)
+        return locked, to_state != from_state
+
+
 def _pre_issue_one(
     *,
     sfzhm: str,
@@ -1547,11 +1657,14 @@ def _pre_issue_one(
         },
     )
     if not created:
-        # 预发证只推进「待发证」行：已发证、已撤证都原样保留。
+        # 预发证只推进「待发证」行：已发证、已撤证都原样保留（状态机自转即幂等）。
         # 撤证是终态，重跑公示不能把撤掉的科目再变回待发证。
+        row, _changed = transition_certificate_subject(
+            subject, CERT_ACTION_PRE_ISSUE
+        )
         return {
-            "certificate": cert,
-            "subject": subject,
+            "certificate": row.certificate,
+            "subject": row,
             "allocated": allocated,
             "created": False,
             "skipped": True,
@@ -1653,16 +1766,15 @@ def issue_certificates(
 
     now = timezone.now()
     for subject in subjects:
-        subject.state = CertificateSubject.STATE_ISSUED
-        subject.issued_at = now
-        subject.save(update_fields=["state", "issued_at", "updated_at"])
-
-        cert = subject.certificate
+        row, _changed = transition_certificate_subject(
+            subject, CERT_ACTION_ISSUE, now=now
+        )
+        cert = row.certificate
         if cert.first_issued_at is None:
             cert.first_issued_at = now
             cert.save(update_fields=["first_issued_at", "updated_at"])
 
-        application = subject.application
+        application = row.application
         if application is not None:
             application.cert_state = Application.CERT_ISSUED
             application.cert_no = cert.hgz_no
@@ -1677,7 +1789,7 @@ def issue_certificates(
             from_state=CertificateSubject.STATE_PRE_ISSUED,
             to_state=CertificateSubject.STATE_ISSUED,
             basis=cert.hgz_no,
-            detail={"姓名": cert.xm, "科目": subject.kmm, "类别": subject.category},
+            detail={"姓名": cert.xm, "科目": row.kmm, "类别": row.category},
             ip=ip,
         )
     return len(subjects)
@@ -1730,16 +1842,20 @@ def renew_by_education(
         return cert
 
     now = timezone.now()
+    renewed: list[CertificateSubject] = []
     for subject in subjects:
-        subject.state = CertificateSubject.STATE_ISSUED
-        subject.issued_at = now
-        subject.source = CertificateSubject.SOURCE_RENEW
-        subject.save(update_fields=["state", "issued_at", "source", "updated_at"])
+        row, _changed = transition_certificate_subject(
+            subject,
+            CERT_ACTION_RENEW,
+            now=now,
+            source=CertificateSubject.SOURCE_RENEW,
+        )
+        renewed.append(row)
+    subjects = renewed
 
-    # 编号与版本（version）都原样保留，只累计换证次数
+    # 编号与版本（version）都原样保留，只累计换证次数；证书状态由状态机收敛
     cert.renew_count += 1
-    cert.state = Certificate.STATE_VALID
-    cert.save(update_fields=["renew_count", "state", "updated_at"])
+    cert.save(update_fields=["renew_count", "updated_at"])
 
     kmm_text = "、".join(f"{s.kmm}{s.category}" for s in subjects)
     _record_cert_change(
@@ -1877,13 +1993,13 @@ def revoke_subjects(
         raise ValidationError("所选专业类别没有可撤的科目")
 
     before = sorted({subject.state for subject in subjects})
+    revoked: list[CertificateSubject] = []
     for subject in subjects:
-        subject.state = CertificateSubject.STATE_REVOKED
-        subject.save(update_fields=["state", "updated_at"])
-
-    if not cert.subjects.exclude(state=CertificateSubject.STATE_REVOKED).exists():
-        cert.state = Certificate.STATE_REVOKED
-        cert.save(update_fields=["state", "updated_at"])
+        row, _changed = transition_certificate_subject(subject, CERT_ACTION_REVOKE)
+        revoked.append(row)
+    subjects = revoked
+    # 全部撤完时证书主表由状态机置「已撤证」，这里按最新状态写审计
+    cert.refresh_from_db(fields=["state"])
 
     # 一人一份 PDF，直接按身份证路径删；下次对外接口调用会按剩余科目重出
     storage = cert_storage.get_storage()
@@ -3059,19 +3175,26 @@ def _current_subject(
         )
         return row, True
 
-    fields = ["state", "issued_at", "updated_at"]
-    row.state = CertificateSubject.STATE_ISSUED
-    row.issued_at = now
-    if row.kind != CertificateSubject.KIND_CERT:
-        row.source = CertificateSubject.SOURCE_RENEW
-        fields.append("source")
+    row, _changed = transition_certificate_subject(
+        row,
+        CERT_ACTION_RENEW,
+        now=now,
+        # 换证行才改来源；新培训发的 A/B 行保留它自己的来源
+        source=(
+            ""
+            if row.kind == CertificateSubject.KIND_CERT
+            else CertificateSubject.SOURCE_RENEW
+        ),
+    )
+    fields: list[str] = []
     if source_subject is not None and row.source_subject_id is None:
         row.source_subject = source_subject
         fields.append("source_subject")
     if batch is not None:
         row.converted_batch = batch
         fields.append("converted_batch")
-    row.save(update_fields=fields)
+    if fields:
+        row.save(update_fields=fields + ["updated_at"])
     return row, False
 
 
@@ -3130,8 +3253,8 @@ def convert_edu_subject(enrollment: EduEnrollment, *, actor, ip: str = "") -> li
 
     if first_in_batch:
         cert.renew_count += 1
-    cert.state = Certificate.STATE_VALID
-    cert.save(update_fields=["renew_count", "state", "updated_at"])
+    # 证书状态已由状态机按科目行收敛，这里只累计换证次数
+    cert.save(update_fields=["renew_count", "updated_at"])
 
     done = sorted(converted_targets(subject))
     _record_cert_change(

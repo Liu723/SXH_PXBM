@@ -232,7 +232,8 @@ Copy-Item .env.example .env
 
 - 地市协会跨地区访问一律 404 / 空集；未绑定地区的账号直接 403 并提示联系省协会绑定；
 - 科目与单位不再手填：报名/编班按 `enroll_subject` 下拉，换证继续教育专业按培训证科目下拉；历史自由文本作为「历史科目」选项保留可查；
-- 单位主数据从演练库 `legacy_row(DW)` 导入（不连 Oracle）：`python manage.py import_legacy_units`（幂等，可回填报名/证书/账号的单位外键）。
+- 单位主数据从演练库 `legacy_row(DW)` 导入（不连 Oracle）：`python manage.py import_legacy_units`（幂等，可回填报名/证书/账号的单位外键）；
+- 证书地区码空白时按登记单位回填：`python manage.py backfill_certificate_area`（只补空值，单位缺失或无地区码统一归 `13 其它`；幂等，支持 `--dry-run`）。
 
 **状态机与老 `zt` 映射**（实现在 `apps/enrollment/services.py`，写动作全部在事务里并留审计）
 
@@ -364,6 +365,22 @@ $env:DJANGO_SETTINGS_MODULE='config.settings.dev'; .\.venv\Scripts\python.exe ma
 3. **继续教育换证**：**沿用原证书版本（`version`）与编号**，不取号，只累计 `renew_count` 并写一条「继续教育换证」变更记录。
 
 取号并发安全：`next_hgz_no()` 在数据库事务内对 `enroll_cert_number_ledger` 的序列行 `select_for_update` 后 +1，**不依赖 Redis 锁**；台账行缺失时按库内已有最大编号 + 配置基线初始化，`hgz_no` 另有唯一索引兜底。换证与增科完全不走取号路径。
+
+### 证书生命周期状态机（2026-12-30 收敛）
+
+预发证、发证、继续教育换证、按身份证重出证、撤证五个动作只走一个入口
+`services.transition_certificate_subject()`：事务内按主键 `select_for_update` **重读**科目行 →
+按 `SUBJECT_STATE_MACHINE` 判定 → 非法转移一律 `ValidationError` → 再由
+`_settle_certificate_state()` 把证书主表收敛成「有效 / 已撤证」。
+
+| 动作 | 允许的状态转移 |
+|---|---|
+| 预发证 | 已存在的行原样保留（待发证/已发证/已撤证自转，幂等；新行按「待发证」建） |
+| 发证 | 待发证 → 已发证 |
+| 换证 / 按身份证重出证 | 待发证 → 已发证；已发证 → 已发证（沿用编号） |
+| 撤证 | 待发证 → 已撤证；已发证 → 已撤证 |
+
+证书主表口径：还有未撤科目 → `valid`，全部撤完 → `revoked`。已撤证是终态，换证/预发证都不会复活已撤科目。
 
 ### 老表对照与「不做 1:1 兼容层」的理由
 

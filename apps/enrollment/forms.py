@@ -182,19 +182,39 @@ class ExamPlanForm(forms.Form):
 
 
 class PromiseForm(forms.Form):
-    """实操承诺申请（机构侧）。人员勾选在视图里按 A/B 两列收集。"""
+    """实操承诺申请（机构侧）。人员勾选在视图里按 A/B 两列收集。
 
-    km_code = forms.CharField(max_length=2, label="科目代码")
-    kmm = forms.CharField(max_length=60, label="科目名称")
+    科目取科目主数据里的**培训证 10 个老科目**，与报名、编班、换证三处同一套
+    下拉与校验：已取消的科目（05 建筑智能化）带「（已取消）」标注，服务端直接拒绝。
+    历史申请里的自由文本科目仍按原样存在 `kmm` 上，详情页可查，不回写不覆盖。
+    """
+
+    km_code = forms.ChoiceField(label="承诺科目", choices=[])
     category = forms.ChoiceField(
         choices=[("A", "A 类"), ("B", "B 类"), ("AB", "A 类 + B 类")], label="承诺类别"
     )
     note = forms.CharField(max_length=200, required=False, label="备注")
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        rows = list(Subject.training_subjects())
+        self._subjects = {row.code: row for row in rows}
+        self.fields["km_code"].choices = [(row.code, row.label) for row in rows]
+
+    def clean_km_code(self):
+        code = self.cleaned_data["km_code"]
+        row = self._subjects.get(code)
+        if row is None:
+            raise forms.ValidationError("承诺科目请从培训证科目主数据里选择")
+        if row.deprecated:
+            raise forms.ValidationError(f"科目「{row.name}」新标准已取消，不能选")
+        return code
+
     def as_payload(self) -> dict:
+        code = self.cleaned_data["km_code"]
         return {
-            "km_code": (self.cleaned_data["km_code"] or "").strip(),
-            "kmm": (self.cleaned_data["kmm"] or "").strip(),
+            "km_code": code,
+            "kmm": self._subjects[code].name,
             "category": self.cleaned_data["category"],
             "note": (self.cleaned_data.get("note") or "").strip(),
         }

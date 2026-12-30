@@ -33,14 +33,14 @@
   <h2>承诺科目与类别</h2>
   <div class="grid2">
     <div class="field">
-      <label>科目代码<span class="req">*</span></label>
-      <input name="km_code" maxlength="2" value="{{ form.km_code.value|default:'' }}" required>
+      <label>承诺科目<span class="req">*</span></label>
+      <select name="km_code" required>
+        {% for code, label in form.fields.km_code.choices %}
+        <option value="{{ code }}" {% if code == form.km_code.value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
       {% if form.km_code.errors %}<span class="err">{{ form.km_code.errors|join:"；" }}</span>{% endif %}
-    </div>
-    <div class="field">
-      <label>科目名称<span class="req">*</span></label>
-      <input name="kmm" maxlength="60" value="{{ form.kmm.value|default:'' }}" required>
-      {% if form.kmm.errors %}<span class="err">{{ form.kmm.errors|join:"；" }}</span>{% endif %}
+      <span class="hint">取培训证科目主数据，已取消的科目不能选</span>
     </div>
     <div class="field">
       <label>承诺类别</label>

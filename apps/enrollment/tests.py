@@ -11,6 +11,7 @@ import json
 import shutil
 import tempfile
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -27,7 +28,7 @@ from django.utils import timezone
 from apps.legacy.models import LegacyRow
 
 from . import cert_pdf, legacy_major, services
-from .forms import ApplicationForm
+from .forms import ApplicationForm, PromiseForm
 from .models import (
     Application,
     AuditLog,
@@ -891,6 +892,11 @@ class PromiseAndPublicityTests(TestCase):
         self.assertEqual(
             PromisePerson.objects.filter(promise=promise, sfzhm=self.app1.pxbm.sfzhm).count(), 2
         )
+
+    def test_deprecated_subject_is_rejected_by_view(self):
+        resp = self._create_promise(ids_a=[self.app1.id], km_code="05")
+        self.assertContains(resp, "新标准已取消")
+        self.assertEqual(PromiseApplication.objects.count(), 0)
 
     def test_return_needs_reason_and_resubmit(self):
         self._create_promise(ids_a=[self.app1.id])
@@ -3209,3 +3215,253 @@ class CityIsolationTests(TestCase):
         resp = self.client.get(reverse("enrollment:review-list"), {"state": "all"})
         self.assertContains(resp, "杭州张三")
         self.assertContains(resp, "宁波李四")
+
+
+class PromiseSubjectFormTests(TestCase):
+    """实操承诺科目改走培训证科目主数据下拉：选项、已取消拒绝、名称取自主数据。"""
+
+    def test_options_come_from_training_subjects(self):
+        choices = dict(PromiseForm().fields["km_code"].choices)
+        self.assertEqual(len(choices), 10)
+        self.assertEqual(choices["01"], "见证取样检测（房建）")
+        self.assertEqual(choices["05"], "建筑智能化系统工程质量检测（已取消）")
+        self.assertEqual(choices["10"], "市政桥梁检测")
+
+    def test_deprecated_subject_is_rejected(self):
+        form = PromiseForm({"km_code": "05", "category": "A", "note": ""})
+        self.assertFalse(form.is_valid())
+        self.assertIn("新标准已取消", "；".join(form.errors["km_code"]))
+
+    def test_unknown_subject_is_rejected(self):
+        form = PromiseForm({"km_code": "99", "category": "A"})
+        self.assertFalse(form.is_valid())
+        self.assertIn("km_code", form.errors)
+
+    def test_payload_uses_master_name(self):
+        form = PromiseForm({"km_code": "07", "category": "AB", "note": "  "})
+        self.assertTrue(form.is_valid(), form.errors)
+        payload = form.as_payload()
+        self.assertEqual(payload["km_code"], "07")
+        self.assertEqual(payload["kmm"], "钢结构工程检测")
+        self.assertEqual(payload["note"], "")
+
+
+class CertificateStateMachineTests(TestCase):
+    """证书生命周期状态机：五处动作一条路径 + 非法转移 / 并发抢证 / 重复调用幂等。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.assoc = User.objects.create_user("assoc-sm", password="pw-assoc", is_staff=True)
+        cls.province = User.objects.create_user("prov-sm", password="pw-prov", is_staff=True)
+
+    def setUp(self):
+        self.media = tempfile.mkdtemp()
+        self.override = override_settings(
+            MEDIA_ROOT=self.media,
+            CERT_PDF_STORAGE="local",
+            CERT_PDF_CONVERTER="apps.enrollment.cert_pdf.placeholder_convert",
+            CERT_HGZ_INITIAL=2000,
+            CERT_HGZ_WIDTH=6,
+        )
+        self.override.enable()
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+
+    # -- helpers ---------------------------------------------------------
+    def _cert(self, *, sfzhm=ID_MALE_1980, hgz_no="浙质检002001"):
+        return Certificate.objects.create(
+            sfzhm=sfzhm, xm="状态机张三", hgz_no=hgz_no, area_code="01", area_name="杭州"
+        )
+
+    def _subject(self, cert, *, km_code="01", kmm="建筑材料及构配件", category="A", state=""):
+        return CertificateSubject.objects.create(
+            certificate=cert,
+            km_code=km_code,
+            kmm=kmm,
+            category=category,
+            state=state or CertificateSubject.STATE_PRE_ISSUED,
+        )
+
+    # -- 1. 非法转移一律报错 ------------------------------------------------
+    def test_illegal_transitions_raise(self):
+        cert = self._cert()
+        revoked = self._subject(cert, state=CertificateSubject.STATE_REVOKED)
+        for action in (
+            services.CERT_ACTION_ISSUE,
+            services.CERT_ACTION_RENEW,
+            services.CERT_ACTION_REVOKE,
+        ):
+            with self.assertRaises(ValidationError) as ctx:
+                services.transition_certificate_subject(revoked, action)
+            self.assertIn("不能执行", "；".join(ctx.exception.messages))
+        with self.assertRaises(ValidationError):
+            services.transition_certificate_subject(revoked, "not-an-action")
+        revoked.refresh_from_db()
+        self.assertEqual(revoked.state, CertificateSubject.STATE_REVOKED)
+
+        # 已发证不能重复发证
+        issued = self._subject(cert, km_code="02", state=CertificateSubject.STATE_ISSUED)
+        with self.assertRaises(ValidationError):
+            services.transition_certificate_subject(issued, services.CERT_ACTION_ISSUE)
+        issued.refresh_from_db()
+        self.assertEqual(issued.state, CertificateSubject.STATE_ISSUED)
+
+        # 入口动作同样拒绝：没有待发证的科目就不发证
+        with self.assertRaises(ValidationError) as ctx:
+            services.issue_certificates(actor=self.assoc, certificate=cert)
+        self.assertIn("没有待发证的科目", "；".join(ctx.exception.messages))
+
+    # -- 2. 并发抢同一张证：行锁重读，旧快照不能覆盖 -------------------------
+    def test_stale_snapshot_cannot_double_issue(self):
+        cert = self._cert()
+        subject = self._subject(cert)
+        stale = CertificateSubject.objects.get(pk=subject.pk)  # 另一个调用方手里的旧快照
+
+        services.transition_certificate_subject(subject, services.CERT_ACTION_ISSUE)
+
+        # 后到的调用按主键加锁重读，看到已发证直接拒绝，而不是用旧状态再发一次
+        with self.assertRaises(ValidationError) as ctx:
+            services.transition_certificate_subject(stale, services.CERT_ACTION_ISSUE)
+        self.assertIn("不能执行", "；".join(ctx.exception.messages))
+        stale.refresh_from_db()
+        self.assertEqual(stale.state, CertificateSubject.STATE_ISSUED)
+        self.assertEqual(cert.subjects.count(), 1)
+        self.assertEqual(
+            AuditLog.objects.filter(action=AuditLog.ACTION_CERT_ISSUE).count(), 0
+        )
+
+    # -- 3. 重复调用幂等 ---------------------------------------------------
+    def test_repeat_calls_are_idempotent(self):
+        payload = dict(
+            sfzhm=ID_MALE_1980,
+            xm="状态机张三",
+            km_code="01",
+            kmm="建筑材料及构配件",
+            category="A",
+        )
+        first = services._pre_issue_one(actor=self.assoc, **payload)
+        second = services._pre_issue_one(actor=self.assoc, **payload)
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(Certificate.objects.count(), 1)
+        self.assertEqual(CertificateSubject.objects.count(), 1)
+        self.assertEqual(
+            CertificateSubject.objects.get().state, CertificateSubject.STATE_PRE_ISSUED
+        )
+
+        cert = Certificate.objects.get()
+        self.assertEqual(
+            services.issue_certificates(actor=self.assoc, certificate=cert), 1
+        )
+        with self.assertRaises(ValidationError):
+            services.issue_certificates(actor=self.assoc, certificate=cert)
+
+        # 换证：同日同专业重复提交不叠加次数与变更记录
+        services.renew_by_education(
+            cert.sfzhm, actor=self.assoc, edu_major="见证取样检测（房建）"
+        )
+        services.renew_by_education(
+            cert.sfzhm, actor=self.assoc, edu_major="见证取样检测（房建）"
+        )
+        cert.refresh_from_db()
+        self.assertEqual(cert.renew_count, 1)
+        self.assertEqual(
+            cert.changes.filter(change_type=CertificateChange.TYPE_EDUCATION).count(), 1
+        )
+
+        # 撤证：重复撤同一类别没有可撤科目，不重复写变更记录
+        services.revoke_subjects(cert, categories=["A"], actor=self.province)
+        with self.assertRaises(ValidationError):
+            services.revoke_subjects(cert, categories=["A"], actor=self.province)
+        cert.refresh_from_db()
+        self.assertEqual(cert.state, Certificate.STATE_REVOKED)
+        self.assertEqual(
+            cert.changes.filter(change_type=CertificateChange.TYPE_RECALL).count(), 1
+        )
+
+    # -- 4. 按身份证重出证也走同一条状态机 ----------------------------------
+    def test_regenerate_issues_pending_through_machine(self):
+        cert = self._cert(sfzhm=ID_FEMALE_1980)
+        self._subject(cert)
+        PxbmPhoto.objects.create(
+            id=new_id(),
+            xm="状态机张三",
+            sfzhm=ID_FEMALE_1980,
+            photo=PNG_1PX,
+            zt=PxbmPhoto.ZT_PASSED,
+            addt=timezone.now(),
+        )
+
+        result = services.gen_single_certificate(ID_FEMALE_1980, actor=self.assoc)
+        self.assertEqual(result["issued"], 1)
+        self.assertEqual(
+            CertificateSubject.objects.get().state, CertificateSubject.STATE_ISSUED
+        )
+
+        again = services.gen_single_certificate(ID_FEMALE_1980, actor=self.assoc)
+        self.assertEqual(again["issued"], 0)
+        self.assertIn("/enroll/cert-pdf/", again["data"])
+
+
+class BackfillCertificateAreaTests(TestCase):
+    """证书地区码回填：按单位地区码补；单位缺失或无地区码归 13 其它；只补空值。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.hz = Unit.objects.create(
+            dwid="DW-BF-HZ", name="杭州回填检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.no_area = Unit.objects.create(
+            dwid="DW-BF-NONE", name="无地区单位", area_code="", area_name=""
+        )
+        cls.nb = Unit.objects.create(
+            dwid="DW-BF-NB", name="宁波回填检测有限公司", area_code="04", area_name="宁波"
+        )
+        UnitAlias.objects.create(unit=cls.nb, dwid="DW-BF-OLD")
+
+    def _cert(self, sfzhm, hgz_no, **kwargs):
+        return Certificate.objects.create(sfzhm=sfzhm, xm="回填", hgz_no=hgz_no, **kwargs)
+
+    def test_backfill_from_unit_and_fallback(self):
+        by_fk = self._cert("330101198001010011", "浙质检091001", unit=self.hz)
+        by_alias = self._cert("330101198001010022", "浙质检091002", dwid="DW-BF-OLD")
+        no_area = self._cert("330101198001010033", "浙质检091003", unit=self.no_area)
+        missing = self._cert("330101198001010044", "浙质检091004", dwid="DW-NOT-EXIST")
+        kept = self._cert(
+            "330101198001010055", "浙质检091005", area_code="02", area_name="湖州"
+        )
+
+        out = StringIO()
+        call_command("backfill_certificate_area", stdout=out)
+        self.assertIn("按单位回填 2 条", out.getvalue())
+        self.assertIn("归入 13/其它 2 条", out.getvalue())
+
+        by_fk.refresh_from_db()
+        self.assertEqual((by_fk.area_code, by_fk.area_name), ("01", "杭州"))
+        self.assertEqual(by_fk.unit_id, self.hz.id)
+
+        by_alias.refresh_from_db()
+        self.assertEqual((by_alias.area_code, by_alias.area_name), ("04", "宁波"))
+        self.assertEqual(by_alias.unit_id, self.nb.id)
+
+        for cert in (no_area, missing):
+            cert.refresh_from_db()
+            self.assertEqual((cert.area_code, cert.area_name), ("13", "其它"))
+
+        kept.refresh_from_db()
+        self.assertEqual((kept.area_code, kept.area_name), ("02", "湖州"))
+
+        # 幂等：重跑没有可回填的证书
+        out = StringIO()
+        call_command("backfill_certificate_area", stdout=out)
+        self.assertIn("空白地区码证书 0 条", out.getvalue())
+
+    def test_dry_run_does_not_write(self):
+        cert = self._cert("330101198001010066", "浙质检091006", dwid="DW-NOT-EXIST")
+        out = StringIO()
+        call_command("backfill_certificate_area", "--dry-run", stdout=out)
+        self.assertIn("归入 13/其它 1 条", out.getvalue())
+        cert.refresh_from_db()
+        self.assertEqual(cert.area_code, "")
