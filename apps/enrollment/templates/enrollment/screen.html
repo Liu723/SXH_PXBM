@@ -49,6 +49,14 @@
   </div>
 </form>
 
+{% if toolbar %}
+<div class="toolbar">
+  {% for b in toolbar %}
+    {% if b.to %}<a href="{% url b.to %}">{{ b.text }}</a>{% else %}<a href="{% url 'enrollment:screen-action' spec.step b.action %}" title="后端未实现">{{ b.text }}</a>{% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+
 {% if spec.kind == "photo" %}
 <div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:#fff;">
   {% for card in cards %}
@@ -84,11 +92,13 @@
     {% for row in rows %}
     <tr>
       {% for cell in row.cells %}<td>{{ cell|safe }}</td>{% endfor %}
+      {% if last_action %}
       <td>
         {% for a in row.actions %}
-        <a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>
+          {% if a.to %}<a href="{% url a.to %}">{{ a.text }}</a>{% else %}<a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>{% endif %}
         {% endfor %}
       </td>
+      {% endif %}
     </tr>
     {% empty %}
     <tr><td colspan="{{ colspan }}" class="empty-inline">没有查到数据</td></tr>

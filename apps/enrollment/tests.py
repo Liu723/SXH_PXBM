@@ -3828,6 +3828,20 @@ class ScreensTests(TestCase):
         "xhsh_dwFull",
         "xhsh_photoSh",
         "xhsh_uEditDelSq",
+        "xhdwu_dwGl",
+        "xhdwu_manGl",
+        "xhdwu_memberDwGl",
+        "xhdwu_del4ClassMan",
+        "xhch_changeGl",
+        "xhch_dyPxzForChange",
+        "xhch_exportChangeMx",
+        "xhch_noPxzUFlow",
+        "xhpx_createPxYear",
+        "xhpx_pxbmData",
+        "xhpx_pxbmExport",
+        "xhpxin_inputPxResult",
+        "xhpx_exportPxXm",
+        "xhpx_dispPxWts",
     ]
 
     @classmethod
@@ -3872,7 +3886,13 @@ class ScreensTests(TestCase):
     def test_menu_points_to_screen_page(self):
         self.client.force_login(self.province)
         resp = self.client.get(reverse("enrollment:review-list"))
-        self.assertContains(resp, "/enroll/screens/xhsh_config/")
+        for path in (
+            "/enroll/screens/xhsh_config/",
+            "/enroll/screens/xhdwu_dwGl/",
+            "/enroll/screens/xhch_changeGl/",
+            "/enroll/screens/xhpx_createPxYear/",
+        ):
+            self.assertContains(resp, path)
 
 
 class RootEntryTests(TestCase):

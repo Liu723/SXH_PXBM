@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import math
 
+from django.urls import reverse
 from django.utils.html import escape as esc
 
-from .models import PxbmPhoto, Unit, UnitAccount
+from .models import CertificateChange, PxbmBatch, PxbmPhoto, PxbmRegistration, Unit, UnitAccount
 
 PAGE_SIZE = 10
 
 AREA_TOKEN = "__areas__"
+YEAR_TOKEN = "__years__"
+DJC_TOKEN = "__djcs__"
 STATE_OPTIONS = [
     ("", "全部"),
     ("0", "未审核"),
@@ -293,7 +296,7 @@ SPECS = {
             _q("身份证号码：", "sfzhm", kind="text", width="w-150"),
             _q("单位：", "dw", kind="text", width="w-180"),
         ],
-        "toolbar": [_act("查询", "search", placeholder=False), _act("关闭", "close")],
+        "toolbar": [],
         "columns": [],
         "notes": [],
         "data": _data_photo,
@@ -332,10 +335,10 @@ SPECS = {
 
 def build(spec: dict, request, params: dict) -> dict:
     """把 spec + 查询参数拼成模板上下文（下拉回填、行、分页）。"""
-    areas = _areas()
+    tokens = {AREA_TOKEN: _areas(), YEAR_TOKEN: _years(), DJC_TOKEN: _djcs()}
     query = []
     for field in spec["query"]:
-        options = areas if field["options"] == AREA_TOKEN else field["options"]
+        options = tokens[field["options"]] if isinstance(field["options"], str) else field["options"]
         query.append(
             {
                 "label": field["label"],
@@ -369,16 +372,682 @@ def build(spec: dict, request, params: dict) -> dict:
         "colspan": max(1, len(spec.get("columns") or [])),
         "toolbar": spec.get("toolbar", []),
         "notes": spec.get("notes", []),
+        "last_action": spec.get("last_action", True),
     }
 
 
-ACTION_LABELS = {
-    "config-save": "保存单位注册信息审核配置",
-    "new-dw-info": "查看新单位注册信息",
-    "old-dw-former": "查看前单位正式信息",
-    "old-dw-now": "查看本次注册信息",
-    "dw-full-content": "查看本次提交内容",
-    "dw-full-approve": "审批单位完善信息",
-    "photo-pass": "把照片设为通过",
-    "photo-reject": "把照片设为不通过",
-}
+def _years() -> list[tuple[str, str]]:
+    return [("", "全部")] + [
+        (y, y)
+        for y in PxbmBatch.objects.exclude(yyyy="").values_list("yyyy", flat=True).distinct().order_by("-yyyy")
+    ]
+
+
+def _djcs() -> list[tuple[str, str]]:
+    return [("", "全部")] + [
+        (d, d)
+        for d in PxbmBatch.objects.exclude(djc="").values_list("djc", flat=True).distinct().order_by("djc")
+    ]
+
+
+def _link(key: str, action: str, text: str, to: str = "") -> str:
+    url = reverse(to) if to else reverse("enrollment:screen-action", args=[key, action])
+    title = "" if to else ' title="后端未实现"'
+    return f'<a href="{url}"{title}>{text}</a>'
+
+
+# ------------------------------------------------- 截图 7—20（批次 4—10）数据
+def _data_dw_gl(request, params):
+    qs = Unit.objects.filter(is_active=True).order_by("area_code", "name")
+    if params.get("area"):
+        qs = qs.filter(area_code=params["area"])
+    if params.get("dw"):
+        qs = qs.filter(name__icontains=params["dw"])
+    units, pg = _slice(request, qs)
+    rows = []
+    for u in units:
+        n = PxbmRegistration.objects.filter(dwid=u.dwid).count()
+        rows.append(
+            {
+                "cells": [
+                    esc(u.area_name or u.area_code or ""),
+                    f"{esc(u.name)}<br><span class=\"muted\">{esc(u.address)}</span>",
+                    "—<br>—",
+                    f"{_link('xhdwu_dwGl', 'dw-license', '查看')}<br>{esc(u.tax_no)}<br>",
+                    "<br><br>",
+                    f"{_link('xhdwu_dwGl', 'dw-members', f'查看({n})')}<br>"
+                    f"{_link('xhdwu_dwGl', 'dw-sgz', '查看(0)')}<br>"
+                    f"{_link('xhdwu_dwGl', 'dw-pxz', '查看(0)')}",
+                ],
+                "actions": [_act("修改", "dw-edit"), _act("添加人员", "dw-add-man")],
+            }
+        )
+    return rows, pg
+
+
+def _data_man_gl(request, params):
+    qs = PxbmRegistration.objects.all().order_by("-addt")
+    if params.get("dw"):
+        qs = qs.filter(dwm__icontains=params["dw"])
+    if params.get("xm"):
+        qs = qs.filter(xm__icontains=params["xm"])
+    if params.get("sfzhm"):
+        qs = qs.filter(sfzhm__icontains=params["sfzhm"])
+    people, pg = _slice(request, qs)
+    rows = [
+        {
+            "cells": [
+                f"{esc(p.dwm)}<br>{esc(p.area_name or p.area_code or '')}",
+                f"&lt;{esc(p.xm)}&gt;（{esc(p.xb or '')}）<br>{esc(p.sfzhm)}<br>"
+                f"<span class=\"muted\">报名：{_fmt(p.addt)}</span>",
+                f"{esc(p.xl)}<br>{esc(p.zy)}",
+                f"{esc(p.zc)}<br>",
+                esc(p.sgz_bh or ""),
+                esc(p.pxzzh or ""),
+            ],
+            "actions": [
+                _act("修改", "man-edit"),
+                _act("显示培训证", "man-pxz"),
+                _act("显示合格证", "man-hgz"),
+                _act("锁定科目", "man-lock"),
+                _act("撤销科目", "man-unlock"),
+            ],
+        }
+        for p in people
+    ]
+    return rows, pg
+
+
+def _data_batch(request, params, spec_key: str, extra_cells, extra_actions):
+    """培训管理五栏共用：按年度/第几次列出批次，科目取报名里出现过的科目。"""
+    qs = PxbmBatch.objects.order_by("-yyyy", "-djc")
+    if params.get("yyyy"):
+        qs = qs.filter(yyyy=params["yyyy"])
+    if params.get("djc"):
+        qs = qs.filter(djc=params["djc"])
+    batches, pg = _slice(request, qs)
+    rows = []
+    for b in batches:
+        pairs = list(
+            PxbmRegistration.objects.filter(yyyy=b.yyyy, djc=b.djc)
+            .exclude(kmm="")
+            .values_list("km_code", "kmm")
+            .distinct()
+            .order_by("km_code")
+        )
+        subjects = "<br>".join(f"({esc(c)}) {esc(n)}" for c, n in pairs)
+        rows.append(
+            {
+                "cells": _batch_base(b, subjects) + extra_cells(b, subjects, pairs),
+                "actions": extra_actions(b, pairs),
+            }
+        )
+    return rows, pg
+
+
+def _batch_base(b, subjects):
+    """培训类五栏共用单元格（顺序按各栏列头再调整）。"""
+    return [
+        f"{esc(b.yyyy)}年度，第{esc(b.djc)}次<br><span class=\"muted\">{esc(b.bz)}</span>",
+        f"{_fmt(b.addt)}<br><span class=\"muted\">{esc(b.bz)}</span>",
+        subjects,
+    ]
+
+
+def _data_create_year(request, params):
+    def cells(b, subjects, pairs):
+        return [
+            f"{_fmt(b.addt)}<br><span class=\"muted\">—</span>",
+            subjects,
+            '<span class="muted">—</span><br><span class="muted">—</span>',
+            _link("xhpx_createPxYear", "year-edit", "修改")
+            + "<br>"
+            + _link("xhpx_createPxYear", "year-allow-km", "设置允许报名的科目")
+            + "<br>"
+            + _link("xhpx_createPxYear", "year-km-area", "设置、查看[科目+地区]的启停")
+            + "<br>"
+            + _link("xhpx_createPxYear", "year-down-print", "下发打印"),
+            _link("xhpx_createPxYear", "year-send-ks", "发送"),
+        ]
+
+    return _data_batch(request, params, "xhpx_createPxYear", cells, lambda b, pairs: [])
+
+
+def _data_pxbm_data(request, params):
+    def cells(b, subjects, pairs):
+        return [
+            f"{_fmt(b.addt)}<br><span class=\"muted\">{esc(b.bz)}</span>",
+            '<span class="muted">—</span><br><span class="muted">—</span>',
+            subjects,
+        ]
+
+    return _data_batch(
+        request,
+        params,
+        "xhpx_pxbmData",
+        cells,
+        lambda b, pairs: [
+            {"text": "管理", "action": "manage", "placeholder": False, "to": "enrollment:review-list"},
+            _act("替机构报名", "bm-for-dw"),
+        ],
+    )
+
+
+def _data_pxbm_export(request, params):
+    def cells(b, subjects, pairs):
+        return [
+            f"{_fmt(b.addt)}<br><span class=\"muted\">{esc(b.bz)}</span>",
+            '<span class="muted">—</span><br><span class="muted">—</span>',
+            subjects,
+        ]
+
+    return _data_batch(
+        request,
+        params,
+        "xhpx_pxbmExport",
+        cells,
+        lambda b, pairs: [_act("下载(旧)", "export-old"), _act("下载(新)", "export-new")],
+    )
+
+
+def _data_input_result(request, params):
+    def cells(b, subjects, pairs):
+        return [
+            f"{_fmt(b.addt)}<br><span class=\"muted\">—</span>",
+            subjects,
+            '<span class="muted">—</span>',
+            esc(b.bz),
+        ]
+
+    return _data_batch(
+        request, params, "xhpxin_inputPxResult", cells, lambda b, pairs: [_act("导入", "input-result")]
+    )
+
+
+def _data_export_names(request, params):
+    def cells(b, subjects, pairs):
+        return [
+            f"{_fmt(b.addt)}<br><span class=\"muted\">—</span>",
+            '<span class="muted">—</span>',
+            subjects,
+            esc(b.bz),
+        ]
+
+    def actions(b, pairs):
+        return [
+            {"text": f"下载（科目：{n}）", "action": f"export-name-{c}", "placeholder": True}
+            for c, n in pairs
+        ]
+
+    return _data_batch(request, params, "xhpx_exportPxXm", cells, actions)
+
+
+def _data_wts(request, params):
+    qs = Unit.objects.filter(is_active=True).order_by("area_code", "name")
+    if params.get("area"):
+        qs = qs.filter(area_code=params["area"])
+    if params.get("dw"):
+        qs = qs.filter(name__icontains=params["dw"])
+    units, pg = _slice(request, qs)
+    rows = [
+        {
+            "cells": [
+                esc(u.area_name or u.area_code or ""),
+                esc(u.name),
+                "",
+                "/",
+                "",
+                "<span class=\"muted\">NO</span>",
+            ],
+            "actions": [_act("查看", "wts-view")],
+        }
+        for u in units
+    ]
+    return rows, pg
+
+
+def _data_changes(request, params):
+    qs = CertificateChange.objects.select_related("certificate").order_by("-created_at")
+    if params.get("type"):
+        qs = qs.filter(change_type=params["type"])
+    if params.get("xm"):
+        qs = qs.filter(xm__icontains=params["xm"])
+    if params.get("new_dw"):
+        qs = qs.filter(new_unit__icontains=params["new_dw"])
+    if params.get("old_dw"):
+        qs = qs.filter(old_unit__icontains=params["old_dw"])
+    changes, pg = _slice(request, qs)
+    rows = []
+    for ch in changes:
+        unit_cell = esc(ch.new_unit or "")
+        if ch.old_unit and ch.old_unit != ch.new_unit:
+            unit_cell += f"<br><span class=\"muted\">{esc(ch.old_unit)}</span>"
+        rows.append(
+            {
+                "cells": [
+                    esc(ch.get_change_type_display()),
+                    unit_cell,
+                    "",
+                    esc(ch.content),
+                    "",
+                    esc(ch.subjects or ch.edu_major or ""),
+                    _fmt(ch.created_at),
+                    "",
+                ],
+                "actions": [
+                    _act("撤销盖章", "change-cancel-seal"),
+                    _act("打印变更登记表", "change-print-form"),
+                    _act("查看变更人员(1)", "change-view-men"),
+                ],
+            }
+        )
+    return rows, pg
+
+
+def _data_print_pxz(request, params):
+    qs = CertificateChange.objects.select_related("certificate").order_by("-created_at")
+    if params.get("type"):
+        qs = qs.filter(change_type=params["type"])
+    if params.get("xm"):
+        qs = qs.filter(xm__icontains=params["xm"])
+    if params.get("dw"):
+        qs = qs.filter(new_unit__icontains=params["dw"])
+    changes, pg = _slice(request, qs)
+    rows = []
+    for ch in changes:
+        cert = ch.certificate
+        rows.append(
+            {
+                "cells": [
+                    f"{esc(ch.get_change_type_display())}<br><span class=\"muted\">{_fmt(ch.created_at)}</span>",
+                    f"{esc(cert.area_name or '')}<br>{esc(ch.new_unit or '')}",
+                    f"{esc(ch.xm)}，{esc(cert.xb if hasattr(cert, 'xb') else '')}<br>{esc(ch.sfzhm)}",
+                    esc(ch.cert_no or cert.hgz_no or ""),
+                    "",
+                    "<span class=\"muted\">未打</span>",
+                ],
+                "actions": [
+                    _act("显示培训证完整信息", "pxz-show"),
+                    _act("打印", "pxz-print"),
+                    _act("设置已打", "pxz-mark"),
+                ],
+            }
+        )
+    return rows, pg
+
+
+SPECS.update(
+    {
+        "xhdwu_dwGl": {
+            "step": "xhdwu_dwGl",
+            "group": "单位人员库",
+            "label": "单位管理",
+            "jsp": "xhdwu/dwGl.jsp",
+            "title": "单位库管理",
+            "kind": "list",
+            "query": [
+                _q("地区", "area", AREA_TOKEN),
+                _q("是否为会员", "member", [("", "全部单位")]),
+                _q("是否有上岗证", "has_sgz", [("", "全部单位")]),
+                _q("是否有培训证", "has_pxz", [("", "全部单位")]),
+                _q("单位：", "dw", kind="text", width="w-180"),
+            ],
+            "toolbar": [_act("添加单位", "dw-add")],
+            "columns": [
+                "地区",
+                "单位<br>地址",
+                "是否有上岗证<br>是否有培训证",
+                "营业执照<br>税号<br>邮编",
+                "联系人<br>电话(固)<br>移动电话",
+                "单位全部人员<br>有上岗证的人员<br>有培训证的人员",
+                "管理",
+            ],
+            "notes": [],
+            "data": _data_dw_gl,
+        },
+        "xhdwu_manGl": {
+            "step": "xhdwu_manGl",
+            "group": "单位人员库",
+            "label": "人员库管理",
+            "jsp": "xhdwu/manGl.jsp",
+            "title": "人员库管理",
+            "kind": "list",
+            "query": [
+                _q("是否有培训证", "has_pxz", [("", "全部人员")]),
+                _q("是否有上岗证", "has_sgz", [("", "全部人员")]),
+                _q("单位", "dw", kind="text", width="w-150"),
+                _q("姓名", "xm", kind="text", width="w-90"),
+                _q("身份证号码", "sfzhm", kind="text", width="w-150"),
+            ],
+            "toolbar": [
+                _act("添加人员", "man-add"),
+                _act("人员修改历史", "man-history"),
+                _act("科目锁定(解锁)历史", "km-lock-history"),
+                _act("科目撤销历史", "km-del-history"),
+            ],
+            "columns": [
+                "单位、地区",
+                "人员信息",
+                "学历、取得年度<br>学历专业",
+                "职称、取得年度<br>职称专业",
+                "上岗证编号",
+                "培训证信息",
+                "管理",
+            ],
+            "notes": [],
+            "data": _data_man_gl,
+        },
+        "xhdwu_memberDwGl": {
+            "step": "xhdwu_memberDwGl",
+            "group": "单位人员库",
+            "label": "会员单位管理",
+            "jsp": "xhdwu/memberDwGl.jsp",
+            "title": "会员单位管理",
+            "kind": "list",
+            "query": [
+                _q("地区", "area", AREA_TOKEN),
+                _q("是否匹配单位名称", "m1", [("", "全部")]),
+                _q("是否匹配单位及地区", "m2", [("", "全部")]),
+                _q("单位", "dw", kind="text", width="w-150"),
+            ],
+            "toolbar": [
+                _act("导出", "member-export"),
+                _act("同步全部", "member-sync-all"),
+                _act("生效全部", "member-valid-all"),
+                _act("添加会员", "member-add"),
+            ],
+            "columns": [
+                "地区",
+                "邮编",
+                "单位",
+                "按单位名称对比<br>真实单位库的数量<br>(0:真实库没有此单位)",
+                "按单位、地区对比<br>真实单位库的数量<br>(0:表示名字与地区不匹配)",
+                "查看对应的<br>真实单位信息",
+                "添加时间",
+                "操作",
+            ],
+            "notes": [],
+            "data": None,
+        },
+        "xhdwu_del4ClassMan": {
+            "step": "xhdwu_del4ClassMan",
+            "group": "单位人员库",
+            "label": "删除四类人",
+            "jsp": "xhdwu/del4ClassMan.jsp",
+            "title": "删除四无人员",
+            "kind": "list",
+            "query": [
+                _q("地区：", "area", AREA_TOKEN),
+                _q("姓名：", "xm", kind="text", width="w-90"),
+                _q("身份证号码：", "sfzhm", kind="text", width="w-150"),
+                _q("单位：", "dw", kind="text", width="w-150"),
+            ],
+            "toolbar": [_act("计算全部删除的人", "del4-calc"), _act("删除", "del4-del")],
+            "columns": ["地区", "机构名称", "姓名", "请选择<br>全选 全不选", "性别", "身份证号码"],
+            "notes": [],
+            "data": None,
+            "last_action": False,
+        },
+        "xhch_changeGl": {
+            "step": "xhch_changeGl",
+            "group": "变更管理",
+            "label": "变更管理",
+            "jsp": "xhchange/changeGl.jsp",
+            "title": "变更管理",
+            "kind": "list",
+            "query": [
+                _q("变更类型：", "type", [("", "全部")] + list(CertificateChange.TYPE_CHOICES)),
+                _q("是否欠资料：", "q1", [("", "全部")]),
+                _q("是否盖章：", "q2", [("", "全部")]),
+                _q("新单位：", "new_dw", kind="text", width="w-110"),
+                _q("旧单位：", "old_dw", kind="text", width="w-110"),
+                _q("变更姓名：", "xm", kind="text", width="w-90"),
+                _q("备注：", "bz", kind="text", width="w-90"),
+            ],
+            "toolbar": [_act("变更申请", "change-apply")],
+            "columns": [
+                "变更<br>类型",
+                "(新)单位<br>(旧单位，仅载体变更时)",
+                "经办人<br>联系电话",
+                "变更内容",
+                "审阅情况",
+                "备注",
+                "流程时效",
+                "状态",
+                "操作",
+            ],
+            "notes": [],
+            "data": _data_changes,
+        },
+        "xhch_dyPxzForChange": {
+            "step": "xhch_dyPxzForChange",
+            "group": "变更管理",
+            "label": "打印培训证",
+            "jsp": "xhchange/dyPxzForChange.jsp",
+            "title": "打印培训证",
+            "kind": "list",
+            "query": [
+                _q("变更类型：", "type", [("", "全部")] + list(CertificateChange.TYPE_CHOICES)),
+                _q("打印状态：", "print", [("", "全部")]),
+                _q("姓名：", "xm", kind="text", width="w-90"),
+                _q("单位：", "dw", kind="text", width="w-110"),
+            ],
+            "columns": [
+                "变更类型<br>打印内容生成日期",
+                "地区、单位",
+                "人员信息",
+                "培训证证号",
+                "发证日期<br>换证日期",
+                "打印状态",
+                "操作",
+            ],
+            "notes": [],
+            "data": _data_print_pxz,
+        },
+        "xhch_exportChangeMx": {
+            "step": "xhch_exportChangeMx",
+            "group": "变更管理",
+            "label": "导出变更明细",
+            "jsp": "xhchange/exportChangeMx.jsp",
+            "title": "导出变更明细",
+            "kind": "list",
+            "query": [
+                _q("开始日期：", "d1", kind="text", width="w-90"),
+                _q("结束日期：", "d2", kind="text", width="w-90"),
+            ],
+            "toolbar": [_act("(1) 发布下载命令", "change-export-publish")],
+            "columns": ["命令时间", "统计开始日期", "统计结束日期", "计算时间", "下载数", "过滤条件", "操作"],
+            "notes": [
+                "1、操作步骤：（1）发布下载命令；（2）计算,计算可以只做一次；（3）下载；",
+            ],
+            "data": None,
+            "last_action": True,
+        },
+        "xhch_noPxzUFlow": {
+            "step": "xhch_noPxzUFlow",
+            "group": "变更管理",
+            "label": "无证人员流动",
+            "jsp": "xhchange/noPxzUFlow.jsp",
+            "title": "无证人员流动",
+            "kind": "list",
+            "query": [
+                _q("地区：", "area", AREA_TOKEN),
+                _q("是否为会员单位：", "member", [("", "全部")]),
+                _q("姓名：", "xm", kind="text", width="w-110"),
+                _q("身份证号码：", "sfzhm", kind="text", width="w-150"),
+                _q("单位：", "dw", kind="text", width="w-150"),
+                _q("新单位：迁移时务必输入", "new_dw", kind="text", width="w-180"),
+            ],
+            "toolbar": [_act("迁移", "flow-move"), _act("查看历史", "flow-history")],
+            "columns": ["地区", "机构名称", "姓名", "请选择<br>全选 全不选", "性别", "身份证号码", "人员存在原因"],
+            "notes": [],
+            "data": None,
+            "last_action": False,
+        },
+        "xhpx_createPxYear": {
+            "step": "xhpx_createPxYear",
+            "group": "培训管理",
+            "label": "创建一次培训",
+            "jsp": "xhpx/createPxYear.jsp",
+            "title": "创建培训年度",
+            "kind": "list",
+            "query": [
+                _q("年度：", "yyyy", YEAR_TOKEN),
+                _q("第几次：", "djc", DJC_TOKEN),
+            ],
+            "toolbar": [_act("创建培训年度", "year-create")],
+            "columns": [
+                "年度.次<br>备注",
+                "创建时间<br>报名时段",
+                "报名科目",
+                "报名状态<br>下发状态",
+                "配置操作",
+                "发送到考试",
+            ],
+            "notes": [],
+            "data": _data_create_year,
+            "last_action": False,
+        },
+        "xhpx_pxbmData": {
+            "step": "xhpx_pxbmData",
+            "group": "培训管理",
+            "label": "管理培训报名数据",
+            "jsp": "xhpx/pxbmData.jsp",
+            "title": "培训报名数据",
+            "kind": "list",
+            "query": [
+                _q("年度：", "yyyy", YEAR_TOKEN),
+                _q("第几次：", "djc", DJC_TOKEN),
+            ],
+            "columns": ["年度.次", "创建时间<br>备注", "报名时段<br>报名状态", "报名科目", "报名数据"],
+            "notes": [],
+            "data": _data_pxbm_data,
+        },
+        "xhpx_pxbmExport": {
+            "step": "xhpx_pxbmExport",
+            "group": "培训管理",
+            "label": "报名数据导出",
+            "jsp": "xhpx/pxbmExport.jsp",
+            "title": "导出培训报名数据",
+            "kind": "list",
+            "query": [
+                _q("年度：", "yyyy", YEAR_TOKEN),
+                _q("第几次：", "djc", DJC_TOKEN),
+            ],
+            "columns": ["年度.次", "创建时间<br>备注", "报名时段<br>报名状态", "本次允许的科目", "操作"],
+            "notes": [],
+            "data": _data_pxbm_export,
+        },
+        "xhpxin_inputPxResult": {
+            "step": "xhpxin_inputPxResult",
+            "group": "培训管理",
+            "label": "导入培训结果",
+            "jsp": "xhpxin/inputPxResult.jsp",
+            "title": "导入培训结果",
+            "kind": "list",
+            "query": [
+                _q("年度：", "yyyy", YEAR_TOKEN),
+                _q("第几次：", "djc", DJC_TOKEN),
+            ],
+            "columns": ["年度.次", "创建时间<br>报名时段", "允许报名的科目", "报名状态", "备注", "操作"],
+            "notes": [],
+            "data": _data_input_result,
+        },
+        "xhpx_exportPxXm": {
+            "step": "xhpx_exportPxXm",
+            "group": "培训管理",
+            "label": "导出培训名单",
+            "jsp": "xhpx/exportPxXm.jsp",
+            "title": "导出培训名单",
+            "kind": "list",
+            "query": [
+                _q("年度：", "yyyy", YEAR_TOKEN),
+                _q("第几次：", "djc", DJC_TOKEN),
+            ],
+            "columns": [
+                "年度.次",
+                "培训创建时间<br>培训报名时段",
+                "报名状态",
+                "培训报名允许的科目",
+                "备注",
+                "下载",
+            ],
+            "notes": [],
+            "data": _data_export_names,
+        },
+        "xhpx_dispPxWts": {
+            "step": "xhpx_dispPxWts",
+            "group": "培训管理",
+            "label": "查看培训委托书",
+            "jsp": "xhpx/dispPxWts.jsp",
+            "title": "查看培训委托书",
+            "kind": "list",
+            "query": [
+                _q("地区：", "area", AREA_TOKEN),
+                _q("是否已提交培训委托书：", "wts", [("", "全部数据")]),
+                _q("机构名称：", "dw", kind="text", width="w-150"),
+            ],
+            "columns": ["地区", "机构名称", "联系人", "电话", "email", "是否已提交<br>培训委托书", "查看委托书"],
+            "notes": [],
+            "data": _data_wts,
+        },
+    }
+)
+
+
+ACTION_LABELS = {}
+ACTION_LABELS.update(
+    {
+        "dw-add": "添加单位",
+        "dw-license": "查看营业执照",
+        "dw-members": "查看单位全部人员",
+        "dw-sgz": "查看有上岗证的人员",
+        "dw-pxz": "查看有培训证的人员",
+        "dw-edit": "修改单位",
+        "dw-add-man": "给单位添加人员",
+        "man-add": "添加人员",
+        "man-history": "人员修改历史",
+        "km-lock-history": "科目锁定(解锁)历史",
+        "km-del-history": "科目撤销历史",
+        "man-edit": "修改人员",
+        "man-pxz": "显示培训证",
+        "man-hgz": "显示合格证",
+        "man-lock": "锁定科目",
+        "man-unlock": "撤销科目",
+        "member-export": "导出会员单位",
+        "member-sync-all": "同步全部会员单位",
+        "member-valid-all": "生效全部会员单位",
+        "member-add": "添加会员单位",
+        "del4-calc": "计算全部删除的人",
+        "del4-del": "删除四无人员",
+        "change-apply": "发起变更申请",
+        "change-cancel-seal": "撤销盖章",
+        "change-print-form": "打印变更登记表",
+        "change-view-men": "查看变更人员",
+        "pxz-show": "显示培训证完整信息",
+        "pxz-print": "打印培训证",
+        "pxz-mark": "设置已打",
+        "change-export-publish": "发布下载命令",
+        "flow-move": "无证人员迁移",
+        "flow-history": "查看迁移历史",
+        "year-create": "创建培训年度",
+        "year-edit": "修改培训年度",
+        "year-allow-km": "设置允许报名的科目",
+        "year-km-area": "设置、查看[科目+地区]的启停",
+        "year-down-print": "下发打印",
+        "year-send-ks": "发送到考试",
+        "bm-for-dw": "替机构报名",
+        "export-old": "下载(旧)",
+        "export-new": "下载(新)",
+        "input-result": "导入培训结果",
+        "wts-view": "查看培训委托书",
+        "config-save": "保存单位注册信息审核配置",
+        "new-dw-info": "查看新单位注册信息",
+        "old-dw-former": "查看前单位正式信息",
+        "old-dw-now": "查看本次注册信息",
+        "dw-full-content": "查看本次提交内容",
+        "dw-full-approve": "审批单位完善信息",
+        "photo-pass": "把照片设为通过",
+        "photo-reject": "把照片设为不通过",
+    }
+)
