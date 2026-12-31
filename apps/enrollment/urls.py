@@ -87,6 +87,9 @@ urlpatterns = [
     path("new/", views.application_create, name="create"),
     # 老系统有、本期未实现的栏目占位页（step 取自老 JSP）
     path("todo/<str:step>/", views.todo_page, name="todo"),
+    # 按老系统截图复刻的栏目页（规格在 screens.py），动作未实现的落到说明页
+    path("screens/<str:key>/", views.screen_page, name="screen"),
+    path("screens/<str:key>/<str:action>/", views.screen_action, name="screen-action"),
     path("<str:pk>/", views.application_detail, name="detail"),
     path("<str:pk>/edit/", views.application_edit, name="edit"),
     path("<str:pk>/delete/", views.application_delete, name="delete"),

@@ -90,12 +90,12 @@ PROVINCE_MENU = [
         "label": "注册审核",
         "source": "framexh.jsp",
         "items": [
-            _i("xhsh_config", "单位注册信息审核配置"),
-            _i("xhsh_newDwSh", "新单位注册审核"),
-            _i("xhsh_oldDwSh", "老单位注册账号"),
-            _i("xhsh_dwFull", "单位完善"),
-            _i("xhsh_photoSh", "照片审核"),
-            _i("xhsh_uEditDelSq", "人员修改删除申请审核"),
+            _i("xhsh_config", "单位注册信息审核配置", "screen"),
+            _i("xhsh_newDwSh", "新单位注册审核", "screen"),
+            _i("xhsh_oldDwSh", "老单位注册账号", "screen"),
+            _i("xhsh_dwFull", "单位完善", "screen"),
+            _i("xhsh_photoSh", "照片审核", "screen"),
+            _i("xhsh_uEditDelSq", "人员修改删除申请审核", "screen"),
         ],
     },
     {

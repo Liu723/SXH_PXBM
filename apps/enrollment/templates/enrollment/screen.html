@@ -1,0 +1,108 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ spec.title }}{% endblock %}
+{# 结构照老系统截图：h1.title → 查询条 / 表单 → 列表 → 老式分页 → 温馨提示 #}
+{% block content %}
+<h1 class="title">{{ spec.title }}</h1>
+{% if spec.subtitle %}<div class="searchbox" style="text-align:center;">{{ spec.subtitle }}</div>{% endif %}
+
+{% if spec.kind == "form" %}
+<form method="post" action="{% url 'enrollment:screen-action' spec.step 'config-save' %}">
+  <div class="formtable">
+    <table>
+      {% for f in spec.form %}
+      <tr>
+        <th style="width:230px">{{ f.label }}</th>
+        <td>
+          <select name="{{ f.name }}" style="width:260px">
+            {% for value, label in f.options %}
+            <option value="{{ value }}"{% if value == f.value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <div class="btnbox">
+    <a class="btn tj" href="{% url 'enrollment:screen-action' spec.step 'config-save' %}" title="后端未实现">提 交</a>
+  </div>
+</form>
+
+{% else %}
+<form name="f" method="get" action="{{ request.path }}">
+  <div class="searchbox">
+    {% for f in query %}
+    {{ f.label }}
+    {% if f.kind == "select" %}
+    <select class="text1 {{ f.width }}" name="{{ f.name }}">
+      {% for op in f.options %}
+      <option value="{{ op.value }}"{% if op.selected %} selected{% endif %}>{{ op.label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input class="text1 {{ f.width }}" type="text" name="{{ f.name }}" value="{{ f.value }}">
+    {% endif %}
+    &nbsp;
+    {% endfor %}
+    <input class="button1" type="submit" value="查询">
+    {% if spec.kind == "photo" %}<a class="button3" href="{{ request.path }}">关闭</a>{% endif %}
+  </div>
+</form>
+
+{% if spec.kind == "photo" %}
+<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:#fff;">
+  {% for card in cards %}
+  <div style="width:150px;background:#f9f9f7;border:1px solid #ddd;padding:4px;">
+    <div style="width:142px;height:180px;background:#eef2f5;border:1px solid #ddd;
+                display:flex;align-items:center;justify-content:center;color:#888;">{{ card.name|default:"照片" }}</div>
+    <div style="line-height:20px;">
+      状态：{% if card.passed %}<span class="g" style="color:#1c7a1c;">已通过</span>{% elif card.rejected %}<span class="red">未通过</span>{% else %}未审{% endif %}
+      （{{ card.when }}）
+    </div>
+    <div style="line-height:20px;">设置：
+      {% for a in card.actions %}
+      <a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>
+      {% endfor %}
+    </div>
+  </div>
+  {% empty %}
+  <div class="empty-inline" style="width:100%;">没有查到照片</div>
+  {% endfor %}
+</div>
+<div class="listtable">
+  <table>
+    {% include "enrollment/_pager.html" %}
+  </table>
+</div>
+
+{% else %}
+<div class="listtable">
+  <table>
+    <tr>
+      {% for head in spec.columns %}<th>{{ head|safe }}</th>{% endfor %}
+    </tr>
+    {% for row in rows %}
+    <tr>
+      {% for cell in row.cells %}<td>{{ cell|safe }}</td>{% endfor %}
+      <td>
+        {% for a in row.actions %}
+        <a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>
+        {% endfor %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="{{ colspan }}" class="empty-inline">没有查到数据</td></tr>
+    {% endfor %}
+    {% include "enrollment/_pager.html" %}
+  </table>
+</div>
+{% endif %}
+{% endif %}
+
+{% if notes %}
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  {% for note in notes %}<p>{{ note }}</p>{% endfor %}
+</div>
+{% endif %}
+{% endblock %}

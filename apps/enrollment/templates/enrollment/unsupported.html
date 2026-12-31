@@ -1,0 +1,24 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ action_label }}{% endblock %}
+{# 老系统有、后端还没实现的动作：页面照截图做，动作落到这一页说清楚 #}
+{% block content %}
+<h1 class="title">{{ spec.title }}</h1>
+
+<div class="tisbox">
+  <p class="tit">后端未实现</p>
+  <p>「{{ action_label }}」这一动作在老系统「{{ spec.group }} › {{ spec.label }}」里有，
+     新系统页面已按截图做出按钮，但后端还没有这段业务逻辑，点了只到这一页说明。</p>
+  <p class="org">对应老 JSP：{{ spec.jsp }}　老 step：{{ spec.step }}</p>
+  <p><a href="{{ back }}">返回「{{ spec.label }}」</a></p>
+</div>
+
+<div class="formtable">
+  <table>
+    <tr><th style="width:200px">主栏目</th><td>{{ spec.group }}</td></tr>
+    <tr><th>子栏目</th><td>{{ spec.label }}</td></tr>
+    <tr><th>动作</th><td>{{ action_label }}</td></tr>
+    <tr><th>老系统地址</th><td><span class="code">fw2.wxg?step={{ spec.step }}</span></td></tr>
+    <tr><th>本期状态</th><td>页面已复刻，动作后端未实现</td></tr>
+  </table>
+</div>
+{% endblock %}

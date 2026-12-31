@@ -3818,6 +3818,63 @@ class ImportYidaPracticeUnitsTests(TestCase):
         self.assertEqual((cert.practice_area_code, cert.practice_area_name), ("01", "杭州"))
 
 
+class ScreensTests(TestCase):
+    """按老系统截图复刻的栏目：省协会 200，其他角色 403，未实现动作落到说明页。"""
+
+    KEYS = [
+        "xhsh_config",
+        "xhsh_newDwSh",
+        "xhsh_oldDwSh",
+        "xhsh_dwFull",
+        "xhsh_photoSh",
+        "xhsh_uEditDelSq",
+    ]
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.province = User.objects.create_user("screen-prov", password="pw", is_staff=True)
+        unit = Unit.objects.create(dwid="dw-screen", name="截图检测有限公司", area_code="01", area_name="杭州")
+        cls.unit_user = User.objects.create_user("screen-unit", password="pw")
+        UnitAccount.objects.create(user=cls.unit_user, unit=unit)
+        city_group, _ = Group.objects.get_or_create(name="地市协会")
+        cls.city = User.objects.create_user("screen-city", password="pw")
+        cls.city.groups.add(city_group)
+        CityAccount.objects.create(user=cls.city, area_code="01", area_name="杭州")
+
+    def test_province_can_open_every_screen(self):
+        self.client.force_login(self.province)
+        for key in self.KEYS:
+            resp = self.client.get(reverse("enrollment:screen", args=[key]))
+            self.assertEqual(resp.status_code, 200, key)
+
+    def test_list_screen_keeps_old_headers_and_pager(self):
+        self.client.force_login(self.province)
+        resp = self.client.get(reverse("enrollment:screen", args=["xhsh_newDwSh"]))
+        for head in ("地区", "单位", "营业执照(图片)", "注册时间", "审核时间", "审批意见", "审批"):
+            self.assertContains(resp, head)
+        self.assertContains(resp, "记录数：")
+        self.assertContains(resp, "末页 &gt;&gt;")
+
+    def test_other_roles_are_denied(self):
+        for user in (self.city, self.unit_user):
+            self.client.force_login(user)
+            resp = self.client.get(reverse("enrollment:screen", args=["xhsh_newDwSh"]))
+            self.assertEqual(resp.status_code, 403, user.username)
+
+    def test_unimplemented_action_says_backend_missing(self):
+        self.client.force_login(self.province)
+        resp = self.client.get(
+            reverse("enrollment:screen-action", args=["xhsh_newDwSh", "new-dw-info"])
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "后端未实现")
+
+    def test_menu_points_to_screen_page(self):
+        self.client.force_login(self.province)
+        resp = self.client.get(reverse("enrollment:review-list"))
+        self.assertContains(resp, "/enroll/screens/xhsh_config/")
+
+
 class RootEntryTests(TestCase):
     """根路径入口：未登录跳登录页，登录后按角色分流，不再摔 404/403。"""
 

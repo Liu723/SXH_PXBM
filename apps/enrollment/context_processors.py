@@ -111,6 +111,11 @@ def _safe_reverse(url_name: str) -> str:
 
 def _item_url(item: dict) -> str:
     """已实现项指向真实页面，未实现项指向占位页。"""
+    if item["name"] == "screen":
+        try:
+            return reverse("enrollment:screen", args=[item["step"]])
+        except NoReverseMatch:
+            return "#"
     if item["name"]:
         return _safe_reverse(item["name"])
     return _todo_url(item["step"])
@@ -126,8 +131,10 @@ def _todo_url(step: str) -> str:
 def _active_position(request, role: str):
     """当前页面命中的 (主栏目 key, 老 step)。"""
     url_name = _url_name(request)
-    if url_name == "todo":
-        step = (getattr(request.resolver_match, "kwargs", None) or {}).get("step", "")
+    if url_name in ("todo", "screen"):
+        step = (getattr(request.resolver_match, "kwargs", None) or {}).get("step") or (
+            getattr(request.resolver_match, "kwargs", None) or {}
+        ).get("key", "")
         found = menus.find(step)
         if found:
             return found["group"]["key"], step, found["role"] != role

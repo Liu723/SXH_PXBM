@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cert_pdf, cert_storage, legacy_major, menus, services
+from . import cert_pdf, cert_storage, legacy_major, menus, screens, services
 from .context_processors import ROLE_HOME
 from .forms import (
     ApplicationForm,
@@ -233,6 +233,42 @@ def home(request):
     return redirect(f"enrollment:{ROLE_HOME.get(role, 'my-list')}")
 
 
+def _screens_only(request) -> None:
+    """按截图复刻的省协会后台栏：只对省协会（后台管理账号）开放。"""
+    if services.role_for(request.user) != "province":
+        raise PermissionDenied("这几栏是省协会后台的审核页，其他角色不开放")
+
+
+@login_required
+def screen_page(request, key: str):
+    """按老系统截图复刻的栏目页（规格在 screens.py）。"""
+    spec = screens.SPECS.get(key)
+    if spec is None:
+        raise Http404(f"没有这一栏：{key}")
+    _screens_only(request)
+    params = {f["name"]: (request.GET.get(f["name"]) or "").strip() for f in spec["query"]}
+    return render(request, "enrollment/screen.html", screens.build(spec, request, params))
+
+
+@login_required
+def screen_action(request, key: str, action: str):
+    """老系统有、后端还没实现的动作：明确写「后端未实现」，不假装能办。"""
+    spec = screens.SPECS.get(key)
+    if spec is None:
+        raise Http404(f"没有这一栏：{key}")
+    _screens_only(request)
+    return render(
+        request,
+        "enrollment/unsupported.html",
+        {
+            "spec": spec,
+            "action": action,
+            "action_label": screens.ACTION_LABELS.get(action, action),
+            "back": reverse("enrollment:screen", args=[key]),
+        },
+    )
+
+
 @login_required
 def todo_page(request, step: str):
     """老系统有、新系统还没实现的栏目：菜单照旧显示，点进来是这页占位。"""
@@ -240,6 +276,8 @@ def todo_page(request, step: str):
     if found is None:
         raise Http404(f"老系统没有 step={step} 这个页面")
     group, item = found["group"], found["item"]
+    if item["name"] == "screen":
+        return redirect("enrollment:screen", key=item["step"])
     if item["name"]:
         return redirect(f"enrollment:{item['name']}")
     return render(
