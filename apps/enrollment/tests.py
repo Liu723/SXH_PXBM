@@ -20,12 +20,13 @@ from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.db import IntegrityError, transaction
+from django.core.management.base import CommandError
+from django.db import IntegrityError, connection, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.legacy.models import LegacyRow
+from apps.legacy.models import LegacyBlob, LegacyRow
 
 from . import cert_pdf, legacy_major, services, unit_apply
 from .forms import ApplicationForm, PromiseForm
@@ -3159,6 +3160,350 @@ class UnitMasterTests(TestCase):
         account = UnitAccount.objects.create(user=user, unit=unit, dwid="x", dwm="y")
         self.assertEqual((account.dwid, account.dwm), ("DW-SYNC", "同步检测有限公司"))
         self.assertEqual((account.area_code, account.area_name), ("04", "宁波"))
+
+
+class DwSubmitImportTests(TestCase):
+    """单位注册/完善申请：legacy_row(DW_SUBMIT2) → dw_submit2，1:1 保留老状态。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.org_user = User.objects.create_user("old-org", password="pw")
+        cls.dw_user = User.objects.create_user("dw-org", password="pw")
+        UnitAccount.objects.create(user=cls.dw_user, dwid="DW-A", dwm="老单位A")
+        LegacyRow.objects.create(
+            source_table="DW_SUBMIT2",
+            source_rowid="R1",
+            row_hash="h1",
+            payload={
+                "ID": "SUB-BY-ACCOUNT",
+                "TY": "1",
+                "ZT": "2",
+                "NAME": "老单位A",
+                "DWID": "DW-A",
+                "AREA_CODE": "01",
+                "AREA_NAME": "杭州",
+                "PXZH": "old-org",
+                "PXMM": "pw123",
+                "ADDT": "2018-01-29 22:29:56",
+                "SH_T": "2018-02-01 09:00:00",
+                "YJ": "资料不全",
+                "IS_AUTO_SH": "0",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="DW_SUBMIT2",
+            source_rowid="R2",
+            row_hash="h2",
+            payload={
+                "ID": "SUB-BY-DWID",
+                "TY": "3",
+                "ZT": "1",
+                "NAME": "老单位A",
+                "DWID": "DW-A",
+                "ADDT": "2019-05-06 10:00:00",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="DW_SUBMIT2",
+            source_rowid="R3",
+            row_hash="h3",
+            payload={
+                "ID": "SUB-NO-ACCOUNT",
+                "TY": "0",
+                "ZT": "0",
+                "NAME": "新单位B",
+                "DWID": "DW-ZZZ",
+                "AREA_CODE": "04",
+                "AREA_NAME": "宁波",
+            },
+        )
+
+    def test_import_keeps_state_and_backfills_applicant(self):
+        call_command("import_dw_submits", verbosity=0)
+
+        self.assertEqual(DwSubmit2.objects.count(), 3)
+        first = DwSubmit2.objects.get(pk="SUB-BY-ACCOUNT")
+        self.assertEqual((first.ty, first.zt, first.yj), ("1", "2", "资料不全"))
+        self.assertEqual(first.applicant_id, self.org_user.id)
+        self.assertEqual(timezone.localtime(first.sh_t).strftime("%Y-%m-%d %H:%M"), "2018-02-01 09:00")
+
+        # 没填账号时按单位 ID 找机构账号
+        self.assertEqual(DwSubmit2.objects.get(pk="SUB-BY-DWID").applicant_id, self.dw_user.id)
+        # 账号与单位都对不上：留空，不丢行
+        unmatched = DwSubmit2.objects.get(pk="SUB-NO-ACCOUNT")
+        self.assertIsNone(unmatched.applicant_id)
+        self.assertEqual(unmatched.zt, "0")
+
+    def test_import_is_idempotent_and_dry_run_writes_nothing(self):
+        out = StringIO()
+        call_command("import_dw_submits", "--dry-run", stdout=out, verbosity=0)
+        self.assertEqual(DwSubmit2.objects.count(), 0)
+        self.assertIn("新建 3", out.getvalue())
+
+        call_command("import_dw_submits", verbosity=0)
+        call_command("import_dw_submits", verbosity=0)
+        self.assertEqual(DwSubmit2.objects.count(), 3)
+
+    def test_refuses_production_database(self):
+        from .management.commands._legacy_import import ensure_rehearsal_db
+
+        with mock.patch.dict(connection.settings_dict, {"NAME": "sxh_pxbm"}):
+            with self.assertRaises(CommandError):
+                ensure_rehearsal_db()
+        with mock.patch.dict(connection.settings_dict, {"NAME": "sxh_pxbm_rehearsal"}):
+            self.assertEqual(ensure_rehearsal_db(), "sxh_pxbm_rehearsal")
+
+
+class ManEditSqImportTests(TestCase):
+    """人员修改删除申请：MAN_EDIT_SQ + MAN_EDIT_SQ_FIELDS，对不上人员也保留。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        PxbmRegistration.objects.create(id=new_id(), xm="张三", sfzhm=ID_MALE_1980)
+        LegacyRow.objects.create(
+            source_table="MAN_EDIT_SQ",
+            source_rowid="R1",
+            row_hash="h1",
+            payload={
+                "ID": "SQ-MATCHED",
+                "TY": "edit",
+                "ZT": "1",
+                "DWM": "老单位A",
+                "DWID": "DW-A",
+                "SQR": "郑海青",
+                "LXDH": "15900000000",
+                "U_ID": "U-1",
+                "XM": "张三",
+                "SFZHM": ID_MALE_1980,
+                "YY": "职称填错了",
+                "ADDT": "2020-08-27 10:50:46",
+                "SH_T": "2020-08-28 09:00:00",
+                "EDITED": "1",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="MAN_EDIT_SQ",
+            source_rowid="R2",
+            row_hash="h2",
+            payload={
+                "ID": "SQ-UNMATCHED",
+                "TY": "del",
+                "ZT": "2",
+                "DWM": "老单位A",
+                "DWID": "DW-A",
+                "XM": "李四",
+                "SFZHM": ID_FEMALE_1980,
+                "YY": "已离职",
+                "ADDT": "2020-09-01 10:00:00",
+                "YY2": "不批准",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="MAN_EDIT_SQ_FIELDS",
+            source_rowid="F1",
+            row_hash="f1",
+            payload={
+                "ID": "FIELD-1",
+                "FID": "SQ-MATCHED",
+                "XH": 1,
+                "FIELD_NAME": "zc",
+                "FIELD_HZ": "职称",
+                "FIELD_TYPE": "c",
+                "IS_DROP_LIST": "1",
+                "OLD_VALUE": "助理工程师",
+                "NEW_VALUE": "工程师",
+                "OLD_BLOB": {"mime": "text/plain", "size": 3, "__blob__": "s1"},
+                "IS_HAVE_VALUE_OB": "1",
+                "IS_HAVE_VALUE_NB": "1",
+                "IS_OK": "1",
+            },
+        )
+        # 父申请不在源表里：孤儿字段不落库
+        LegacyRow.objects.create(
+            source_table="MAN_EDIT_SQ_FIELDS",
+            source_rowid="F2",
+            row_hash="f2",
+            payload={"ID": "FIELD-ORPHAN", "FID": "SQ-MISSING", "XH": 1, "FIELD_NAME": "xm"},
+        )
+        LegacyBlob.objects.create(
+            source_table="MAN_EDIT_SQ_FIELDS",
+            source_rowid="F1",
+            column_name="OLD_BLOB",
+            byte_size=3,
+            sha256="s1",
+            storage=LegacyBlob.STORAGE_DB,
+            data=b"old",
+        )
+
+    def test_import_marks_match_and_keeps_unmatched_rows(self):
+        out = StringIO()
+        call_command("import_man_edit_sq", stdout=out, verbosity=0)
+
+        self.assertEqual(ManEditSq.objects.count(), 2)
+        matched = ManEditSq.objects.get(pk="SQ-MATCHED")
+        self.assertEqual(matched.target_matched, "1")
+        self.assertEqual((matched.ty, matched.zt, matched.edited), ("edit", "1", "1"))
+        unmatched = ManEditSq.objects.get(pk="SQ-UNMATCHED")
+        self.assertEqual(unmatched.target_matched, "0")
+        self.assertEqual(unmatched.target_note, "pxbm 无此人")
+        self.assertEqual(unmatched.zt, "2")
+        self.assertIn("对不上（pxbm 无此人） 1", out.getvalue())
+
+        field = ManEditSqField.objects.get(pk="FIELD-1")
+        self.assertEqual((field.field_hz, field.old_value, field.new_value), ("职称", "助理工程师", "工程师"))
+        self.assertEqual(bytes(field.old_blob), b"old")
+        self.assertFalse(ManEditSqField.objects.filter(pk="FIELD-ORPHAN").exists())
+
+    def test_import_is_idempotent(self):
+        call_command("import_man_edit_sq", verbosity=0)
+        call_command("import_man_edit_sq", verbosity=0)
+        self.assertEqual(ManEditSq.objects.count(), 2)
+        self.assertEqual(ManEditSqField.objects.count(), 1)
+
+    def test_remark_after_pxbm_backfill(self):
+        """pxbm 后来补了人：重跑只刷新匹配标注，不动已审批状态。"""
+        call_command("import_man_edit_sq", verbosity=0)
+        self.assertEqual(ManEditSq.objects.get(pk="SQ-UNMATCHED").target_matched, "0")
+
+        PxbmRegistration.objects.create(id=new_id(), xm="李四", sfzhm=ID_FEMALE_1980)
+        before = ManEditSq.objects.get(pk="SQ-UNMATCHED").sh_t
+        out = StringIO()
+        call_command("import_man_edit_sq", stdout=out, verbosity=0)
+
+        marked = ManEditSq.objects.get(pk="SQ-UNMATCHED")
+        self.assertEqual(marked.target_matched, "1")
+        self.assertEqual(marked.target_note, "")
+        self.assertEqual((marked.zt, marked.sh_t), ("2", before))
+        self.assertIn("重标匹配 1", out.getvalue())
+
+
+class PxbmPhotoImportTests(TestCase):
+    """报名照片：内容外置，只把文件键与 MIME 写进 pxbm_photo。"""
+
+    def setUp(self):
+        self.blob_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.blob_dir, True)
+        key = "33/photo1.jpg"
+        target = Path(self.blob_dir) / key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\xff\xd8jpeg-bytes")
+        LegacyRow.objects.create(
+            source_table="PXBM_PHOTO",
+            source_rowid="R1",
+            row_hash="h1",
+            payload={
+                "ID": "PHOTO-1",
+                "XM": "张三",
+                "SFZHM": ID_MALE_1980,
+                "TY": "pxbm",
+                "ZT": "1",
+                "DWID": "DW-A",
+                "DWM": "老单位A",
+                "AREA_CODE": "01",
+                "AREA_NAME": "杭州",
+                "ADDT": "2020-03-23 10:31:10",
+                "PHOTO": {"mime": "image/jpeg", "size": 14, "__blob__": "s1"},
+            },
+        )
+        LegacyBlob.objects.create(
+            source_table="PXBM_PHOTO",
+            source_rowid="R1",
+            column_name="PHOTO",
+            byte_size=14,
+            sha256="s1",
+            mime="image/jpeg",
+            storage=LegacyBlob.STORAGE_FS,
+            object_key=key,
+        )
+        # 文件已不在盘上的行：元数据照落，计入「文件缺失」
+        LegacyRow.objects.create(
+            source_table="PXBM_PHOTO",
+            source_rowid="R2",
+            row_hash="h2",
+            payload={
+                "ID": "PHOTO-MISSING",
+                "XM": "李四",
+                "ZT": "0",
+                "DWID": "DW-B",
+                "DWM": "老单位B",
+                "AREA_NAME": "宁波",
+                "PHOTO": {"mime": "image/jpeg"},
+            },
+        )
+        LegacyBlob.objects.create(
+            source_table="PXBM_PHOTO",
+            source_rowid="R2",
+            column_name="PHOTO",
+            byte_size=10,
+            sha256="s2",
+            mime="image/jpeg",
+            storage=LegacyBlob.STORAGE_FS,
+            object_key="33/gone.jpg",
+        )
+        # 同一单位第二人、没有照片：抽样时该单位张数更多
+        LegacyRow.objects.create(
+            source_table="PXBM_PHOTO",
+            source_rowid="R3",
+            row_hash="h3",
+            payload={
+                "ID": "PHOTO-3",
+                "XM": "王五",
+                "ZT": "0",
+                "DWID": "DW-A",
+                "DWM": "老单位A",
+                "AREA_NAME": "杭州",
+            },
+        )
+
+    def test_import_writes_photo_key_without_blob(self):
+        with override_settings(LEGACY_BLOB_DIR=self.blob_dir):
+            out = StringIO()
+            call_command("import_pxbm_photos", stdout=out, verbosity=0)
+
+            photo = PxbmPhoto.objects.get(pk="PHOTO-1")
+            self.assertEqual(photo.photo_key, "33/photo1.jpg")
+            self.assertEqual(photo.photo_mime, "image/jpeg")
+            self.assertFalse(photo.photo)
+            found = unit_apply.photo_bytes(photo)
+            self.assertEqual(found[0][:2], b"\xff\xd8")
+            self.assertEqual(found[1], "image/jpeg")
+
+            missing = PxbmPhoto.objects.get(pk="PHOTO-MISSING")
+            self.assertEqual(missing.photo_key, "")
+            self.assertIn("文件缺失 1", out.getvalue())
+
+    def test_import_skips_existing_and_dry_run_writes_nothing(self):
+        with override_settings(LEGACY_BLOB_DIR=self.blob_dir):
+            call_command("import_pxbm_photos", "--dry-run", verbosity=0)
+            self.assertEqual(PxbmPhoto.objects.count(), 0)
+
+            call_command("import_pxbm_photos", verbosity=0)
+            call_command("import_pxbm_photos", verbosity=0)
+            self.assertEqual(PxbmPhoto.objects.count(), 3)
+
+            # 行在但没照片内容：只补文件键，不覆盖审核状态
+            PxbmPhoto.objects.filter(pk="PHOTO-1").update(photo_key="", zt=PxbmPhoto.ZT_REJECTED)
+            call_command("import_pxbm_photos", verbosity=0)
+            photo = PxbmPhoto.objects.get(pk="PHOTO-1")
+            self.assertEqual(photo.photo_key, "33/photo1.jpg")
+            self.assertEqual(photo.zt, PxbmPhoto.ZT_REJECTED)
+
+    def test_unit_filter_and_sample_units(self):
+        with override_settings(LEGACY_BLOB_DIR=self.blob_dir):
+            call_command("import_pxbm_photos", "--unit", "老单位A", verbosity=0)
+            self.assertEqual(
+                set(PxbmPhoto.objects.values_list("id", flat=True)), {"PHOTO-1", "PHOTO-3"}
+            )
+
+            PxbmPhoto.objects.all().delete()
+            out = StringIO()
+            call_command("import_pxbm_photos", "--sample-units", "1", stdout=out, verbosity=0)
+            # 老单位A 2 张、老单位B 1 张：抽样优先人多的单位
+            self.assertEqual(
+                set(PxbmPhoto.objects.values_list("id", flat=True)), {"PHOTO-1", "PHOTO-3"}
+            )
+            self.assertIn("抽样 1 家单位", out.getvalue())
+
 
 
 class CityIsolationTests(TestCase):

@@ -912,9 +912,10 @@ golden 修正说明：上一轮为迁就代码改动删过 G02/G07 的室内环�
 
 ### 照片审核与人员修改删除
 
-- 照片：`pxbm_photo.zt` 真写（1 通过 / 2 不通过），写 `edit_t` + 审计；预览读
-  `pxbm_photo.photo` 的 BLOB，读不到再找 `LEGACY_BLOB_DIR/pxbm_photo/<id>.jpg|png`，
-  两者都没有就明写「没有照片（老库未搬）」，不再摆占位框；
+- 照片：`pxbm_photo.zt` 真写（1 通过 / 2 不通过），写 `edit_t` + 审计；预览依次读
+  `pxbm_photo.photo` 的 BLOB、`photo_key` 指向的外置文件（`LEGACY_BLOB_DIR` 下，
+  防目录穿越）、`LEGACY_BLOB_DIR/pxbm_photo/<id>.jpg|png`，都没有就明写「没有照片」，
+  不再摆占位框；
 - 人员修改删除：机构只能对**本单位**人员提交（越权 404），可改字段限定为
   姓名/性别/身份证/学历/职称/专业六项；批准即代执行（`edited=1`、写 `edit_t`），
   删除只打 `del_flag`；`man_edit_sq_fields` 逐字段留 `old_value`/`new_value`，可当修改历史查。
@@ -929,7 +930,25 @@ golden 修正说明：上一轮为迁就代码改动删过 G02/G07 的室内环�
 
 `RegistrationReviewTests`（15 项）覆盖：提交→通过（建号+绑定+审计）、退回必填理由→再提交复用、
 配置开关自动通过、机构/地市越权 403、照片审核写库与预览通道、修改申请批准后 `pxbm` 真变、
-删除只打标记、改密按配置走、六栏读真数据与状态筛选。全量 170 项全绿。
+删除只打标记、改密按配置走、六栏读真数据与状态筛选。
+
+### 老数据迁入（只写演练库）
+
+三个命令都从演练库 staging 表读（`legacy_row` / `legacy_blob`，不连 Oracle），
+主键沿用老 ID 做幂等，支持 `--dry-run` / `--limit`，检测到生产库（库名含 `sxh_pxbm`
+且不含 `rehearsal`）直接拒绝执行：
+
+| 命令 | 源 → 目标 | 迁移与补列口径 |
+|---|---|---|
+| `import_dw_submits` | `DW_SUBMIT2` → `dw_submit2` | `ty/zt/sh_t/yj` 原样照搬；`applicant_id` 按 `PXZH` 匹配账号、否则按 `DWID` 匹配机构账号，都匹配不到留空并计数；`YYZZ` 营业执照（1202 条 / 约 938 MB）不迁 |
+| `import_man_edit_sq` | `MAN_EDIT_SQ` + `_FIELDS` → 同名表 | 申请与字段前后值照搬；`target_matched`/`target_note` 标出身份证能否对上 `pxbm`，对不上也落库；重跑只刷新该标注；字段的 `OLD_BLOB`/`NEW_BLOB` 按 ROWID 读回 |
+| `import_pxbm_photos` | `PXBM_PHOTO` → `pxbm_photo` | 照片**外置不入库**：只写 `photo_key`/`photo_mime`（4.5 万张约 486 MB，塞 `longblob` 只会让演练库膨胀）；`--sample-units N` 按地区轮流挑 N 家人员最多的单位，`--unit 关键字` 手工指定，不带参数即全量 |
+
+实测（演练库）：`dw_submit2` 2739 条、`man_edit_sq` 4503 条 + 字段明细 23323 条、
+`pxbm_photo` 抽样 15 家单位（覆盖 12 个地市）3987 张，照片完整率 100%；
+`man_edit_sq` 4503 条标注全部为「pxbm 无此人」（`pxbm` 尚未迁入，属数据现状）。
+
+全量 179 项全绿。
 
 ## 迁移红线（重要）
 

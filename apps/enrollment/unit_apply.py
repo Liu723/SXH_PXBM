@@ -525,16 +525,25 @@ def review_photo(photo: PxbmPhoto, *, actor, passed: bool, reason: str = "", ip:
 
 
 def photo_bytes(photo: PxbmPhoto) -> tuple[bytes, str] | None:
-    """照片内容：先读 BLOB，再找外置文件（`LEGACY_BLOB_DIR/pxbm_photo/<id>`)。
+    """照片内容：先读 BLOB，再按 `photo_key` 取外置文件，最后兼容老约定路径。
 
-    老库照片没有搬进 `pxbm_photo`，外置目录里也没有约定键，
-    两种都拿不到时返回 None，页面上明确写「没有照片」，不摆占位框。
+    老库 45368 张照片约 486 MB，迁入时外置到 `settings.LEGACY_BLOB_DIR`
+    （`import_pxbm_photos` 写入 `photo_key`）；`photo` 列留给新上传的小图。
+    三条都拿不到时返回 None，页面上明确写「没有照片」，不摆占位框。
     """
     content = photo.photo
     if content:
         raw = bytes(content)
         return raw, _sniff(raw, "")
-    root = Path(settings.LEGACY_BLOB_DIR)
+    root = Path(settings.LEGACY_BLOB_DIR).resolve()
+    if photo.photo_key:
+        path = (root / photo.photo_key).resolve()
+        # 防目录穿越：photo_key 必须落在照片根目录内
+        if root != path and root not in path.parents:
+            raise ValueError("非法照片路径")
+        if path.is_file():
+            raw = path.read_bytes()
+            return raw, photo.photo_mime or _sniff(raw, path.name)
     for suffix in (".jpg", ".jpeg", ".png"):
         path = root / "pxbm_photo" / f"{photo.id}{suffix}"
         if path.is_file():
@@ -1079,12 +1088,15 @@ def registration_license(request, key: str, pk: str):
 
 @login_required
 def photo_image(request, key: str, pk: str):
-    """照片预览：读 `pxbm_photo.photo`（BLOB）或外置文件，没有就 404。"""
+    """照片预览：读 `pxbm_photo.photo`（BLOB）或 `photo_key` 外置文件，没有就 404。"""
     _province_only(request)
     photo = get_object_or_404(PxbmPhoto, pk=pk)
-    found = photo_bytes(photo)
+    try:
+        found = photo_bytes(photo)
+    except ValueError:
+        raise Http404("非法照片路径")
     if found is None:
-        raise Http404("该人员没有照片内容（老库照片未搬）")
+        raise Http404("该人员没有照片内容")
     content, mime = found
     response = HttpResponse(content, content_type=mime)
     response["Cache-Control"] = "private, max-age=600"

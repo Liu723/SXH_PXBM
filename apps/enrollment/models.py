@@ -198,6 +198,16 @@ class PxbmPhoto(models.Model):
     dwid = models.CharField("单位id（报名时）", max_length=36, null=True, blank=True, default="")
     dwm = models.CharField("单位名称（报名时）", max_length=300, null=True, blank=True, default="")
     photo = models.BinaryField("照片内容", null=True, blank=True)
+    # 新系统补列（老表没有）：老库 45368 张照片合计约 486 MB，全部塞进 BLOB 列
+    # 会让演练库膨胀且备份变慢，故迁入时外置——只记 `photo_key`（指向
+    # `settings.LEGACY_BLOB_DIR` 下 `LegacyBlob.object_key` 的相对路径）与 MIME。
+    # `photo` 列保留：小图/新上传仍可直接入库，读取时 BLOB 优先、其次按 key 取文件。
+    photo_key = models.CharField(
+        "照片文件键（新系统补列）", max_length=255, null=True, blank=True, default=""
+    )
+    photo_mime = models.CharField(
+        "照片MIME（新系统补列）", max_length=60, null=True, blank=True, default=""
+    )
     zt = models.CharField(
         "照片审核状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_PENDING
     )
@@ -2267,6 +2277,14 @@ class ManEditSq(models.Model):
     )
     edit_t = models.DateTimeField("机构修改或删除时间", null=True, blank=True)
     mycx = models.CharField("mycx", max_length=1, null=True, blank=True, default="")
+    # 新系统补列（老表没有）：申请里的人能否在 `pxbm` 按身份证对上。
+    # 对不上也照样落库（老数据要查得到），只打标记，便于统计与人工核对。
+    target_matched = models.CharField(
+        "是否对上报名人员（新系统补列）", max_length=1, null=True, blank=True, default=""
+    )
+    target_note = models.CharField(
+        "对不上原因（新系统补列）", max_length=100, null=True, blank=True, default=""
+    )
 
     class Meta:
         db_table = "man_edit_sq"
