@@ -22,6 +22,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from . import cert_pdf, cert_storage, legacy_major, menus, services
+from .context_processors import ROLE_HOME
 from .forms import (
     ApplicationForm,
     ClassForm,
@@ -220,6 +221,18 @@ def _year_djc_options(queryset, prefix: str = "") -> tuple[list[str], list[str]]
 # ---------------------------------------------------------------------------
 # 机构侧
 # ---------------------------------------------------------------------------
+def home(request):
+    """根路径入口：只做角色分流，不渲染页面。
+
+    未登录 → 登录页；登录后机构回 /enroll/，地市与省协会回 /enroll/review/，
+    与菜单落点（context_processors.ROLE_HOME）保持同一套，不另写首页。
+    """
+    if not request.user.is_authenticated:
+        return redirect("login")
+    role = services.role_for(request.user)
+    return redirect(f"enrollment:{ROLE_HOME.get(role, 'my-list')}")
+
+
 @login_required
 def todo_page(request, step: str):
     """老系统有、新系统还没实现的栏目：菜单照旧显示，点进来是这页占位。"""

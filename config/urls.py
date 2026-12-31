@@ -4,8 +4,12 @@ from django.contrib import admin
 from django.shortcuts import render
 from django.urls import include, path
 
+from apps.enrollment import views as enrollment_views
+
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # 根路径只做角色分流（未登录 → 登录页；登录后按角色回各自首页）
+    path("", enrollment_views.home, name="home"),
     # 老证书查询（仅后台管理员，staff_member_required）
     path("archive/", include("apps.archive.urls")),
     # 老系统 SOAP 兼容层（M3）：/api/v1/association/soap[?wsdl]

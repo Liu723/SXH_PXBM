@@ -154,7 +154,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 # 报名/审核的登录入口（Django 内置 login/logout 视图）
 LOGIN_URL = "/accounts/login/"
-LOGIN_REDIRECT_URL = "/enroll/"
+LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 LANGUAGE_CODE = "zh-hans"

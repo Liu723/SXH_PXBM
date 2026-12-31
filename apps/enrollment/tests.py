@@ -3816,3 +3816,46 @@ class ImportYidaPracticeUnitsTests(TestCase):
         cert.refresh_from_db()
         self.assertEqual(cert.practice_unit_name, "备用填写的从业机构")
         self.assertEqual((cert.practice_area_code, cert.practice_area_name), ("01", "杭州"))
+
+
+class RootEntryTests(TestCase):
+    """根路径入口：未登录跳登录页，登录后按角色分流，不再摔 404/403。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        unit = Unit.objects.create(dwid="dw-home", name="首页检测有限公司", area_code="01", area_name="杭州")
+        cls.unit_user = User.objects.create_user("home-unit", password="pw")
+        UnitAccount.objects.create(user=cls.unit_user, unit=unit)
+
+        city_group, _ = Group.objects.get_or_create(name="地市协会")
+        cls.city = User.objects.create_user("home-city", password="pw")
+        cls.city.groups.add(city_group)
+        CityAccount.objects.create(user=cls.city, area_code="01", area_name="杭州")
+
+        cls.province = User.objects.create_user("home-prov", password="pw", is_staff=True)
+
+    def test_anonymous_root_goes_to_login(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/accounts/login/")
+
+    def test_root_redirects_by_role(self):
+        for user, target in (
+            (self.unit_user, "/enroll/"),
+            (self.city, "/enroll/review/"),
+            (self.province, "/enroll/review/"),
+        ):
+            self.client.force_login(user)
+            resp = self.client.get("/")
+            self.assertEqual(resp.status_code, 302, user.username)
+            self.assertEqual(resp["Location"], target, user.username)
+            # 落点本身要能打开，不能再 403
+            self.assertEqual(self.client.get(target).status_code, 200, user.username)
+
+    def test_login_success_goes_through_root(self):
+        """登录成功后先回 /，再由根入口按角色送到各自首页（地市不再落 403）。"""
+        resp = self.client.post("/accounts/login/", {"username": "home-city", "password": "pw"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/")
+        self.assertEqual(self.client.get("/").status_code, 302)
+
