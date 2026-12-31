@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import unit_apply, views
 
 app_name = "enrollment"
 
@@ -87,6 +87,39 @@ urlpatterns = [
     path("new/", views.application_create, name="create"),
     # 老系统有、本期未实现的栏目占位页（step 取自老 JSP）
     path("todo/<str:step>/", views.todo_page, name="todo"),
+    # 注册审核六栏的后端（配置保存、审批、照片通道、人员修改申请）
+    path(
+        "screens/<str:key>/license/<str:pk>/",
+        unit_apply.registration_license,
+        name="registration-license",
+    ),
+    path(
+        "screens/<str:key>/photo/<str:pk>/image/",
+        unit_apply.photo_image,
+        name="photo-review-image",
+    ),
+    path(
+        "screens/<str:key>/photo/<str:pk>/<str:decision>/",
+        unit_apply.photo_decide,
+        name="photo-review-decide",
+    ),
+    path(
+        "screens/<str:key>/unit-review/<str:pk>/",
+        unit_apply.review_registration,
+        name="unit-registration-review",
+    ),
+    path(
+        "screens/<str:key>/person-review/<str:pk>/",
+        unit_apply.review_person_change,
+        name="person-change-review",
+    ),
+    path("screens/<str:key>/zhmm/", unit_apply.zhmm_review, name="zhmm-review"),
+    # 机构侧：单位信息与各类申请（新系统补充的入口，菜单里标「新增」）
+    path("unit/", unit_apply.unit_home, name="unit-home"),
+    path("unit/register/<str:ty>/", unit_apply.unit_register, name="unit-register"),
+    path("unit/password/", unit_apply.unit_password, name="unit-password"),
+    path("unit/person-change/", unit_apply.unit_person_change, name="unit-person-change"),
+    path("unit/person-change/new/", unit_apply.unit_person_change_new, name="unit-person-change-new"),
     # 按老系统截图复刻的栏目页（规格在 screens.py），动作未实现的落到说明页
     path("screens/<str:key>/", views.screen_page, name="screen"),
     path("screens/<str:key>/<str:action>/", views.screen_action, name="screen-action"),

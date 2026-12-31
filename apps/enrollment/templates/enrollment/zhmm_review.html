@@ -1,0 +1,42 @@
+{% extends "enrollment/base.html" %}
+{% block title %}账号密码重置申请审批{% endblock %}
+{# 配置页下方的补充入口：配置为「需要审核」时的待审改密申请 #}
+{% block content %}
+<h1 class="title">账号密码重置申请审批</h1>
+
+<div class="tisbox">
+  <p>待审 {{ pending }} 条。配置页里「重置的账号密码是否要审核」为「需要审核」时，申请会停在这里等审批；
+     为「不需要审核」时提交即生效，本页只作流水查看。</p>
+</div>
+
+<div class="listtable">
+  <table>
+    <tr><th>单位</th><th>账号</th><th>申请时间</th><th>状态</th><th>审批时间</th><th>意见</th><th>操作</th></tr>
+    {% for sq in rows %}
+    <tr>
+      <td>{{ sq.name }}<br><span class="muted">{{ sq.dwid }}</span></td>
+      <td>{{ sq.zh }}</td>
+      <td>{{ sq.addt|date:"Y-m-d H:i" }}</td>
+      <td>{% if sq.zt == "0" %}<span class="badge badge-submitted">未审批</span>{% elif sq.zt == "1" %}<span class="badge badge-approved">审批通过</span>{% else %}<span class="badge badge-returned">审批未通过</span>{% endif %}</td>
+      <td>{{ sq.sh_t|date:"Y-m-d H:i" }}</td>
+      <td>{{ sq.yj|default:"" }}</td>
+      <td>
+        {% if sq.zt == "0" %}
+        <form method="post" action="" style="display:inline;">
+          {% csrf_token %}
+          <input type="hidden" name="pk" value="{{ sq.pk }}">
+          <input class="input-sm" type="text" name="opinion" placeholder="意见/退回理由" style="width:150px">
+          <button type="submit" class="link" name="decision" value="pass">通过</button>
+          <button type="submit" class="link" name="decision" value="reject">退回</button>
+        </form>
+        {% else %}—{% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="7" class="empty-inline">没有改密申请</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="btnbox"><a class="btn" href="{{ back }}">返 回配置页</a></div>
+{% endblock %}

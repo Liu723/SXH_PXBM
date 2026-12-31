@@ -43,6 +43,9 @@ FLAG_TAGS = menus.FLAG_TAGS
 
 # 详情/动作页归到所属列表页，菜单才不会出现「没有高亮项」
 ALIASES = {
+    "unit-register": "unit-home",
+    "unit-password": "unit-home",
+    "unit-person-change-new": "unit-person-change",
     "detail": "my-list",
     "edit": "my-list",
     "submit": "my-list",
@@ -131,7 +134,13 @@ def _todo_url(step: str) -> str:
 def _active_position(request, role: str):
     """当前页面命中的 (主栏目 key, 老 step)。"""
     url_name = _url_name(request)
-    if url_name in ("todo", "screen"):
+    if url_name in (
+        "todo",
+        "screen",
+        "unit-registration-review",
+        "person-change-review",
+        "zhmm-review",
+    ):
         step = (getattr(request.resolver_match, "kwargs", None) or {}).get("step") or (
             getattr(request.resolver_match, "kwargs", None) or {}
         ).get("key", "")

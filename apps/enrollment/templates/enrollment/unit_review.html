@@ -1,0 +1,78 @@
+{% extends "enrollment/base.html" %}
+{% block title %}审批单位{{ sub.get_ty_display }}{% endblock %}
+{# 省协会审批页：提交内容 + 营业执照 + 通过/退回（退回理由必填）+ 审批历史 #}
+{% block content %}
+<h1 class="title">审批：{{ sub.get_ty_display }}（{{ sub.name }}）</h1>
+
+<div class="formtable">
+  <table>
+    <tr><th style="width:200px">提交类型：</th><td>{{ sub.get_ty_display }}</td></tr>
+    <tr><th>当前状态：</th><td>
+      {% if sub.zt == "0" %}<span class="badge badge-submitted">未审批</span>
+      {% elif sub.zt == "1" %}<span class="badge badge-approved">审核通过</span>
+      {% else %}<span class="badge badge-returned">退回</span>{% endif %}
+      {% if sub.is_auto_sh == "1" %}<span class="muted">（自动通过：配置为不需要审核）</span>{% endif %}
+    </td></tr>
+    <tr><th>单位名称：</th><td>{{ sub.name }}</td></tr>
+    <tr><th>地区：</th><td>{{ sub.area_name }}（{{ sub.area_code }}）</td></tr>
+    <tr><th>检测单位类型：</th><td>{{ sub.dwty }}</td></tr>
+    <tr><th>统一社会信用代码：</th><td>{{ sub.tax_bh }}</td></tr>
+    <tr><th>单位地址：</th><td>{{ sub.address }}</td></tr>
+    <tr><th>联系人/电话：</th><td>{{ sub.lxr }} {{ sub.tel }} {{ sub.tel_move }} {{ sub.email }}</td></tr>
+    <tr><th>提交的报名账号：</th><td>{{ sub.pxzh|default:"未填" }}{% if sub.pxmm %}<span class="muted">（带密码，通过后按此建号）</span>{% endif %}</td></tr>
+    <tr><th>营业执照：</th><td>
+      {% if has_license %}
+      <a href="{% url 'enrollment:registration-license' key sub.pk %}" target="_blank">查看图片</a>
+      {% else %}<span class="muted">本次没有上传</span>{% endif %}
+    </td></tr>
+    <tr><th>提交账号：</th><td>{{ sub.applicant.username|default:"—" }}</td></tr>
+    <tr><th>提交时间：</th><td>{{ sub.addt|date:"Y-m-d H:i" }}（IP {{ sub.ip|default:"—" }}）</td></tr>
+    <tr><th>审核时间：</th><td>{{ sub.sh_t|date:"Y-m-d H:i" }}</td></tr>
+    <tr><th>审批意见：</th><td>{{ sub.yj|default:"" }}</td></tr>
+    <tr><th>单位主数据：</th><td>
+      {% if unit %}{{ unit.name }}（{{ unit.dwid }}，审批通过后按此{{ sub.ty|default:"" }}）
+      {% else %}<span class="org">还没有对应的单位主数据，通过时按提交内容新建</span>{% endif %}
+    </td></tr>
+  </table>
+</div>
+
+{% if sub.zt == "0" %}
+<form method="post" action="">
+  {% csrf_token %}
+  <div class="formtable">
+    <table>
+      <tr>
+        <th style="width:200px">审批意见：</th>
+        <td><textarea name="opinion" style="width:520px;height:70px"></textarea>
+          <div class="muted">退回时必须填写理由，机构会看到这段文字并可以改完再提交</div></td>
+      </tr>
+    </table>
+  </div>
+  <div class="btnbox">
+    <button type="submit" class="btn tj" name="decision" value="pass">通 过</button>
+    <button type="submit" class="btn" name="decision" value="reject">退 回</button>
+    <a class="btn" href="{{ back }}">返 回</a>
+  </div>
+</form>
+{% else %}
+<div class="btnbox"><a class="btn" href="{{ back }}">返 回</a></div>
+{% endif %}
+
+<div class="listtable">
+  <table>
+    <tr><th>时间</th><th>动作</th><th>操作人</th><th>状态变化</th><th>意见/依据</th><th>IP</th></tr>
+    {% for log in audits %}
+    <tr>
+      <td>{{ log.created_at|date:"Y-m-d H:i:s" }}</td>
+      <td>{{ log.get_action_display }}</td>
+      <td>{{ log.actor_name|default:"—" }}</td>
+      <td>{{ log.from_state|default:"—" }} → {{ log.to_state|default:"—" }}</td>
+      <td>{{ log.basis|default:"" }}</td>
+      <td>{{ log.ip|default:"—" }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="6" class="empty-inline">没有审计记录</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

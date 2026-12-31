@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cert_pdf, cert_storage, legacy_major, menus, screens, services
+from . import cert_pdf, cert_storage, legacy_major, menus, screens, services, unit_apply
 from .context_processors import ROLE_HOME
 from .forms import (
     ApplicationForm,
@@ -252,11 +252,13 @@ def screen_page(request, key: str):
 
 @login_required
 def screen_action(request, key: str, action: str):
-    """老系统有、后端还没实现的动作：明确写「后端未实现」，不假装能办。"""
+    """栏目动作：已接通的落到真实视图，没接通的照旧写「后端未实现」。"""
     spec = screens.SPECS.get(key)
     if spec is None:
         raise Http404(f"没有这一栏：{key}")
     _screens_only(request)
+    if key == "xhsh_config" and action == "config-save":
+        return unit_apply.config_save(request, key)
     return render(
         request,
         "enrollment/unsupported.html",

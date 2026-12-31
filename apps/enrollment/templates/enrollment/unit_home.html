@@ -1,0 +1,91 @@
+{% extends "enrollment/base.html" %}
+{% block title %}单位信息{% endblock %}
+{# 机构侧新增入口：本单位信息 + 自己提交的申请状态 + 各类申请入口 #}
+{% block content %}
+<h1 class="title">单位信息</h1>
+
+{% if account %}
+<div class="formtable">
+  <table>
+    <tr><th style="width:230px">单位名称：</th><td>{{ unit.name|default:account.dwm }}</td></tr>
+    <tr><th>地区：</th><td>{{ unit.area_name|default:account.area_name }}（{{ unit.area_code|default:account.area_code }}）</td></tr>
+    <tr><th>统一社会信用代码：</th><td>{{ unit.tax_no|default:"" }}</td></tr>
+    <tr><th>单位地址：</th><td>{{ unit.address|default:"" }}</td></tr>
+    <tr><th>单位ID：</th><td>{{ account.dwid }}</td></tr>
+    <tr><th>登录账号：</th><td>{{ user.username }}</td></tr>
+  </table>
+</div>
+<div class="toolbar">
+  <a href="{% url 'enrollment:unit-register' '2' %}">单位完善申请</a>
+  <a href="{% url 'enrollment:unit-password' %}">重置账号密码</a>
+  <a href="{% url 'enrollment:unit-person-change' %}">人员修改删除申请</a>
+</div>
+{% else %}
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>当前账号还没有绑定单位。请先提交单位注册申请，省协会审批通过后自动绑定；
+     审批结果在下面这张表里看。</p>
+</div>
+<div class="toolbar">
+  <a href="{% url 'enrollment:unit-register' '0' %}">新单位注册</a>
+  <a href="{% url 'enrollment:unit-register' '1' %}">老单位注册账号</a>
+</div>
+{% endif %}
+
+<div class="listtable">
+  <table>
+    <tr>
+      <th>类型</th><th>单位</th><th>状态</th><th>提交时间</th><th>审核时间</th><th>审批意见</th>
+    </tr>
+    {% for sub in submits %}
+    <tr>
+      <td>{{ sub.get_ty_display }}</td>
+      <td>{{ sub.name }}<br><span class="muted">{{ sub.area_name }}{{ sub.area_code }}</span></td>
+      <td>{% if sub.zt == "0" %}<span class="badge badge-submitted">未审批</span>{% elif sub.zt == "1" %}<span class="badge badge-approved">审核通过</span>{% else %}<span class="badge badge-returned">退回</span>{% endif %}</td>
+      <td>{{ sub.addt|date:"Y-m-d H:i" }}</td>
+      <td>{{ sub.sh_t|date:"Y-m-d H:i" }}</td>
+      <td>{{ sub.yj|default:"" }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="6" class="empty-inline">还没有提交过注册或完善申请</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% if account %}
+<div class="listtable">
+  <table>
+    <tr><th>申请类型</th><th>人员</th><th>状态</th><th>申请时间</th><th>审批意见</th><th>是否已执行</th></tr>
+    {% for sq in changes %}
+    <tr>
+      <td>{{ sq.get_ty_display }}</td>
+      <td>{{ sq.xm }}<br><span class="muted">{{ sq.sfzhm }}</span></td>
+      <td>{% if sq.zt == "0" %}<span class="badge badge-submitted">未审批</span>{% elif sq.zt == "1" %}<span class="badge badge-approved">批准</span>{% else %}<span class="badge badge-returned">不批准</span>{% endif %}</td>
+      <td>{{ sq.addt|date:"Y-m-d H:i" }}</td>
+      <td>{{ sq.yy2|default:"" }}</td>
+      <td>{% if sq.edited == "1" %}已执行（{{ sq.edit_t|date:"Y-m-d H:i" }}）{% else %}未执行{% endif %}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="6" class="empty-inline">还没有人员修改删除申请</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="listtable">
+  <table>
+    <tr><th>账号</th><th>状态</th><th>申请时间</th><th>审批时间</th><th>意见</th></tr>
+    {% for sq in passwords %}
+    <tr>
+      <td>{{ sq.zh }}</td>
+      <td>{% if sq.zt == "0" %}未审批{% elif sq.zt == "1" %}<span class="badge badge-approved">审批通过</span>{% else %}<span class="badge badge-returned">审批未通过</span>{% endif %}</td>
+      <td>{{ sq.addt|date:"Y-m-d H:i" }}</td>
+      <td>{{ sq.sh_t|date:"Y-m-d H:i" }}</td>
+      <td>{{ sq.yj|default:"" }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5" class="empty-inline">还没有改密申请</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}

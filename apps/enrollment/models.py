@@ -153,6 +153,12 @@ class PxbmRegistration(models.Model):
     plan_id = models.CharField("plan_id", max_length=36, null=True, blank=True, default="")
     p_bj = models.CharField("p_bj", max_length=1, null=True, blank=True, default="")
     is_confirm = models.CharField("is_confirm", max_length=1, null=True, blank=True, default="")
+    # 新系统补列（老表没有）：已批准的「人员删除申请」只打标记，不物理删，
+    # 报名/成绩/证书的历史链路才能继续查。
+    del_flag = models.CharField(
+        "删除标记（新系统补列）", max_length=1, null=True, blank=True, default="0"
+    )
+    del_at = models.DateTimeField("删除时间（新系统补列）", null=True, blank=True)
 
     class Meta:
         db_table = "pxbm"
@@ -798,6 +804,9 @@ class AuditLog(models.Model):
     OBJECT_OP_RECALL = "op_recall"
     OBJECT_EDU_BATCH = "edu_batch"
     OBJECT_EDU_TASK = "edu_task"
+    OBJECT_UNIT_REGISTER = "unit_register"
+    OBJECT_UNIT_ACCOUNT = "unit_account"
+    OBJECT_PERSON_CHANGE = "person_change"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
@@ -813,6 +822,9 @@ class AuditLog(models.Model):
         (OBJECT_OP_RECALL, "待撤证清单"),
         (OBJECT_EDU_BATCH, "继续教育批次"),
         (OBJECT_EDU_TASK, "批量换证任务"),
+        (OBJECT_UNIT_REGISTER, "单位注册/完善申请"),
+        (OBJECT_UNIT_ACCOUNT, "单位账号"),
+        (OBJECT_PERSON_CHANGE, "人员修改删除申请"),
     ]
 
     id = models.BigAutoField(primary_key=True)
@@ -2055,6 +2067,269 @@ class CertificateChange(models.Model):
             },
             ensure_ascii=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# 注册审核（M10）：老表 1:1 兼容层
+#
+# 六栏（省协会「注册审核」）原来只有页面没有后端，这次落到老库**已有的**四张表上，
+# 列名、宽度、枚举全部照抄 Oracle `SGZ2` 数据字典（2027-01-01 只读导出
+# `all_tab_columns` + `all_col_comments`），语义不动：
+#   CONFIG_PARAS        单位注册/密码重置是否要审核的开关（老系统就用这张表）
+#   DW_SUBMIT2          单位注册/完善申请（ty 区分新注册、老注册、完善）
+#   DW_ZHMM_SQ2         单位账号密码重置申请
+#   MAN_EDIT_SQ(+FIELDS) 机构申请修改/删除人员，逐字段记录修改前后值
+# 行为差异只写在服务层（`unit_apply.py`），不在表上另造列。
+# ---------------------------------------------------------------------------
+class ConfigPara(models.Model):
+    """`CONFIG_PARAS` 系统配置参数（老系统 key-value 表，这里只用注册审核三个开关）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    code = models.CharField("配置代码", max_length=60, unique=True)
+    v = models.CharField("配置值", max_length=60, null=True, blank=True, default="")
+    bz = models.CharField("配置参数意义", max_length=200, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "config_paras"
+        verbose_name = "系统配置参数"
+        verbose_name_plural = "系统配置参数"
+
+    def __str__(self) -> str:
+        return f"{self.code}={self.v}"
+
+
+class DwSubmit2(models.Model):
+    """`DW_SUBMIT2` 检测机构注册/完善申请（除考试外）。
+
+    `ty`：0=新单位注册，1=旧单位注册，2=信息完善，3=旧单位注册及完善；
+    `zt`：0=未审批，1=通过，2=未通过。营业执照片在 `yyzz`（BLOB）。
+    """
+
+    TY_NEW = "0"
+    TY_OLD = "1"
+    TY_FULL = "2"
+    TY_OLD_FULL = "3"
+    TY_CHOICES = [
+        (TY_NEW, "新单位注册"),
+        (TY_OLD, "老单位注册账号"),
+        (TY_FULL, "单位完善"),
+        (TY_OLD_FULL, "老单位注册及完善"),
+    ]
+
+    ZT_PENDING = "0"
+    ZT_PASSED = "1"
+    ZT_REJECTED = "2"
+    ZT_CHOICES = [
+        (ZT_PENDING, "未审批"),
+        (ZT_PASSED, "审核通过"),
+        (ZT_REJECTED, "审核不通过"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    ty = models.CharField("提交类型", max_length=1, choices=TY_CHOICES, default=TY_NEW)
+    area_code = models.CharField("地区代码", max_length=2, null=True, blank=True, default="")
+    area_name = models.CharField("地区", max_length=32, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    name = models.CharField("名称", max_length=300, null=True, blank=True, default="")
+    dwty = models.CharField(
+        "检测单位类型", max_length=32, null=True, blank=True, default="", 
+    )
+    tax_bh = models.CharField("税号", max_length=60, null=True, blank=True, default="")
+    address = models.CharField("单位地址", max_length=300, null=True, blank=True, default="")
+    lxr = models.CharField("单位联系人", max_length=32, null=True, blank=True, default="")
+    tel = models.CharField("单位固定电话", max_length=32, null=True, blank=True, default="")
+    tel_move = models.CharField("单位移动电话", max_length=32, null=True, blank=True, default="")
+    email = models.CharField("单位E-mail", max_length=80, null=True, blank=True, default="")
+    yyzz = models.BinaryField("营业执照影印件", null=True, blank=True)
+    pxzh = models.CharField("培训报名账号", max_length=60, null=True, blank=True, default="")
+    pxmm = models.CharField("培训报名密码", max_length=60, null=True, blank=True, default="")
+    kszh = models.CharField("考试报名账号", max_length=60, null=True, blank=True, default="")
+    ksmm = models.CharField("考试报名密码", max_length=60, null=True, blank=True, default="")
+    ip = models.CharField("注册用户IP", max_length=32, null=True, blank=True, default="")
+    addt = models.DateTimeField("提交时间", null=True, blank=True)
+    zt = models.CharField(
+        "数据状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_PENDING
+    )
+    sh_t = models.DateTimeField("审核时间", null=True, blank=True)
+    yj = models.CharField("审批时意见，备注", max_length=100, null=True, blank=True, default="")
+    is_auto_sh = models.CharField(
+        "是否自动审核通过", max_length=1, null=True, blank=True, default=""
+    )
+    # 新系统补列（老表没有）：提交这条申请的登录账号，审批通过后按它绑定单位；
+    # 老库这张表是按「未登录也能填」设计的，新系统要求先有账号，故补一列。
+    applicant = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="applicant_id",
+        related_name="enroll_dw_submits",
+        verbose_name="提交账号",
+    )
+
+    class Meta:
+        db_table = "dw_submit2"
+        verbose_name = "单位注册/完善申请"
+        verbose_name_plural = "单位注册/完善申请"
+        indexes = [
+            models.Index(fields=["ty", "zt"], name="idx_dwsubmit2_ty_zt"),
+            models.Index(fields=["dwid"], name="idx_dwsubmit2_dwid"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name or self.dwid} {self.get_ty_display()} {self.get_zt_display()}"
+
+    @property
+    def is_pending(self) -> bool:
+        return self.zt == self.ZT_PENDING
+
+    @property
+    def is_rejected(self) -> bool:
+        return self.zt == self.ZT_REJECTED
+
+
+class DwZhmmSq2(models.Model):
+    """`DW_ZHMM_SQ2` 单位账号密码重置申请（除考试外）。"""
+
+    ZT_PENDING = "0"
+    ZT_PASSED = "1"
+    ZT_REJECTED = "2"
+    ZT_CHOICES = [
+        (ZT_PENDING, "未审批"),
+        (ZT_PASSED, "审批通过"),
+        (ZT_REJECTED, "审批未通过"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    name = models.CharField("单位名", max_length=300, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    zh = models.CharField("账号", max_length=60, null=True, blank=True, default="")
+    mm = models.CharField("密码", max_length=60, null=True, blank=True, default="")
+    addt = models.DateTimeField("申请时间", null=True, blank=True)
+    zt = models.CharField(
+        "状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_PENDING
+    )
+    sh_t = models.DateTimeField("审批时间", null=True, blank=True)
+    yj = models.CharField("申请意见", max_length=300, null=True, blank=True, default="")
+    ip = models.CharField("注册用户的IP", max_length=32, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "dw_zhmm_sq2"
+        verbose_name = "单位账号密码重置申请"
+        verbose_name_plural = "单位账号密码重置申请"
+        indexes = [models.Index(fields=["dwid", "zt"], name="idx_dwzhmm2_dw_zt")]
+
+    def __str__(self) -> str:
+        return f"{self.name or self.dwid} 改账号密码"
+
+
+class ManEditSq(models.Model):
+    """`MAN_EDIT_SQ` 机构申请修改/删除人员。
+
+    `ty`：edit=修改申请，del=删除请求；`zt`：0=未批准，1=批准，2=不批准，
+    3=批准但限制了某些字段；`edited`=机构是否已经修改/删除（新系统批准时直接代执行，
+    置 1 并写 `edit_t`）。
+    """
+
+    TY_EDIT = "edit"
+    TY_DEL = "del"
+    TY_CHOICES = [(TY_EDIT, "修改申请"), (TY_DEL, "删除申请")]
+
+    ZT_PENDING = "0"
+    ZT_PASSED = "1"
+    ZT_REJECTED = "2"
+    ZT_PARTIAL = "3"
+    ZT_CHOICES = [
+        (ZT_PENDING, "申请了未批准"),
+        (ZT_PASSED, "批准"),
+        (ZT_REJECTED, "不批准"),
+        (ZT_PARTIAL, "批准但限制了某些字段"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    dwid = models.CharField("申请修改人员的单位ID", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=3000, null=True, blank=True, default="")
+    sqr = models.CharField("申请人", max_length=32, null=True, blank=True, default="")
+    lxdh = models.CharField("申请人的联系电话", max_length=32, null=True, blank=True, default="")
+    ty = models.CharField("类型", max_length=32, choices=TY_CHOICES, default=TY_EDIT)
+    u_id = models.CharField("申请修改的人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    yy = models.CharField("修改原因", max_length=2000, null=True, blank=True, default="")
+    addt = models.DateTimeField("申请时间", null=True, blank=True)
+    zt = models.CharField(
+        "状态", max_length=1, choices=ZT_CHOICES, null=True, blank=True, default=ZT_PENDING
+    )
+    yy2 = models.CharField("不批准时的理由", max_length=1000, null=True, blank=True, default="")
+    sh_t = models.DateTimeField("审核时间", null=True, blank=True)
+    edited = models.CharField(
+        "机构是否已经修改、删除了", max_length=1, null=True, blank=True, default="0"
+    )
+    edit_t = models.DateTimeField("机构修改或删除时间", null=True, blank=True)
+    mycx = models.CharField("mycx", max_length=1, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "man_edit_sq"
+        verbose_name = "人员修改删除申请"
+        verbose_name_plural = "人员修改删除申请"
+        indexes = [
+            models.Index(fields=["dwid", "zt"], name="idx_maneditsq_dw_zt"),
+            models.Index(fields=["u_id"], name="idx_maneditsq_uid"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.dwm or self.dwid} {self.get_ty_display()} {self.xm or ''}"
+
+    @property
+    def is_pending(self) -> bool:
+        return self.zt == self.ZT_PENDING
+
+    @property
+    def is_approved(self) -> bool:
+        return self.zt in (self.ZT_PASSED, self.ZT_PARTIAL)
+
+
+class ManEditSqField(models.Model):
+    """`MAN_EDIT_SQ_FIELDS` 修改申请逐字段的前后值（删除时保留删除前内容）。"""
+
+    FIELD_TYPE_CHOICES = [("c", "串"), ("n", "数字"), ("t", "时间日期"), ("b", "二进制")]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    fid = models.CharField("父ID（MAN_EDIT_SQ.id）", max_length=36)
+    xh = models.IntegerField("字段序号", null=True, blank=True)
+    field_name = models.CharField("要修改的字段名称", max_length=100, null=True, blank=True, default="")
+    field_hz = models.CharField("字段汉字解释", max_length=100, null=True, blank=True, default="")
+    field_type = models.CharField(
+        "字段类型标记", max_length=1, choices=FIELD_TYPE_CHOICES, null=True, blank=True, default="c"
+    )
+    input_char_type = models.CharField(
+        "输入的字符类型", max_length=1, null=True, blank=True, default="c"
+    )
+    is_drop_list = models.CharField("是否为下拉框", max_length=1, null=True, blank=True, default="0")
+    max_len = models.IntegerField("最大长度限制", null=True, blank=True, default=0)
+    old_value = models.CharField("修改前值", max_length=1000, null=True, blank=True, default="")
+    old_code = models.CharField("旧值的代码", max_length=2, null=True, blank=True, default="")
+    old_blob = models.BinaryField("修改前二进制值", null=True, blank=True)
+    is_have_value_ob = models.CharField(
+        "OLD_VALUE是否有值", max_length=1, null=True, blank=True, default="0"
+    )
+    new_value = models.CharField("修改后值", max_length=1000, null=True, blank=True, default="")
+    new_code = models.CharField("新值的代码", max_length=2, null=True, blank=True, default="")
+    new_blob = models.BinaryField("修改后二进制值", null=True, blank=True)
+    is_have_value_nb = models.CharField(
+        "NEW_BLOB是否有值", max_length=1, null=True, blank=True, default="0"
+    )
+    is_ok = models.CharField("该字段协会是否批准修改", max_length=1, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "man_edit_sq_fields"
+        verbose_name = "人员修改申请字段明细"
+        verbose_name_plural = "人员修改申请字段明细"
+        ordering = ["xh"]
+        indexes = [models.Index(fields=["fid"], name="idx_maneditsqf_fid")]
+
+    def __str__(self) -> str:
+        return f"{self.field_hz or self.field_name}: {self.old_value} → {self.new_value}"
 
 
 # ---------------------------------------------------------------------------

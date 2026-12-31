@@ -1,0 +1,60 @@
+{% extends "enrollment/base.html" %}
+{% block title %}新建人员修改删除申请{% endblock %}
+{# 机构侧：选择本单位人员 → 选类型 → 填原因与新值 #}
+{% block content %}
+<h1 class="title">新建人员修改删除申请</h1>
+
+<form method="get" action="">
+  <div class="searchbox">
+    人员：
+    <select class="text1" name="u">
+      <option value="">—请选择本单位人员—</option>
+      {% for p in picks %}
+      <option value="{{ p.id }}"{% if p.selected %} selected{% endif %}>{{ p.label }}</option>
+      {% endfor %}
+    </select>
+    <input class="button1" type="submit" value="选择">
+  </div>
+</form>
+
+{% if selected %}
+<form method="post" action="{% url 'enrollment:unit-person-change-new' %}">
+  {% csrf_token %}
+  <input type="hidden" name="u_id" value="{{ selected.id }}">
+  <div class="formtable">
+    <table>
+      <tr>
+        <th style="width:200px">人员：</th>
+        <td>{{ selected.xm }}（{{ selected.sfzhm }}）{{ selected.kmm }}</td>
+      </tr>
+      <tr>
+        <th>申请类型：</th>
+        <td>
+          {% for t in types %}
+          <label><input type="radio" name="ty" value="{{ t.value }}"{% if t.selected %} checked{% endif %}> {{ t.label }}</label>
+          {% endfor %}
+        </td>
+      </tr>
+      <tr><th>联系电话：</th><td><input type="text" name="contact" value=""></td></tr>
+      <tr><th>修改/删除原因：</th><td><textarea name="reason" style="width:520px;height:70px"></textarea></td></tr>
+      {% for f in fields %}
+      <tr>
+        <th>{{ f.label }}</th>
+        <td><input type="text" name="{{ f.name }}" value="{{ f.value }}" style="width:260px">
+          <span class="muted">留空或与原值相同表示不改这一项</span></td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <div class="btnbox">
+    <button type="submit" class="btn tj">提 交</button>
+    <a class="btn" href="{% url 'enrollment:unit-person-change' %}">返 回</a>
+  </div>
+</form>
+{% else %}
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>先在上面选一个本单位人员，再填修改内容；删除申请不用填字段，批准后只打删除标记。</p>
+</div>
+{% endif %}
+{% endblock %}

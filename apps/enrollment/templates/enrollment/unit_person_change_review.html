@@ -1,0 +1,86 @@
+{% extends "enrollment/base.html" %}
+{% block title %}审批人员修改删除申请{% endblock %}
+{# 省协会审批页：字段前后值 + 通过（批准即代执行）/ 不批准（理由必填） #}
+{% block content %}
+<h1 class="title">审批人员修改删除申请</h1>
+
+<div class="formtable">
+  <table>
+    <tr><th style="width:200px">申请单位：</th><td>{{ sq.dwm }}（{{ sq.dwid }}）</td></tr>
+    <tr><th>申请类型：</th><td>{{ sq.get_ty_display }}</td></tr>
+    <tr><th>被修改/删除人：</th><td>{{ sq.xm }}（{{ sq.sfzhm }}）</td></tr>
+    <tr><th>申请人/电话：</th><td>{{ sq.sqr }} {{ sq.lxdh }}</td></tr>
+    <tr><th>修改原因：</th><td>{{ sq.yy }}</td></tr>
+    <tr><th>申请时间：</th><td>{{ sq.addt|date:"Y-m-d H:i" }}</td></tr>
+    <tr><th>当前状态：</th><td>
+      {% if sq.zt == "0" %}<span class="badge badge-submitted">未审批</span>
+      {% elif sq.zt == "1" %}<span class="badge badge-approved">批准</span>
+      {% elif sq.zt == "3" %}批准（限制字段）
+      {% else %}<span class="badge badge-returned">不批准</span>{% endif %}
+    </td></tr>
+    <tr><th>审核时间：</th><td>{{ sq.sh_t|date:"Y-m-d H:i" }}</td></tr>
+    <tr><th>审批意见：</th><td>{{ sq.yy2|default:"" }}</td></tr>
+    <tr><th>人员记录：</th><td>
+      {% if pxbm %}{{ pxbm.xm }}（{{ pxbm.sfzhm }}），报名 {{ pxbm.kmm }}
+        {% if pxbm.del_flag == "1" %}<span class="red">已删除标记</span>{% endif %}
+      {% else %}<span class="org">找不到对应人员记录，不能批准</span>{% endif %}
+    </td></tr>
+  </table>
+</div>
+
+<div class="listtable">
+  <table>
+    <tr><th>字段</th><th>修改前</th><th>修改后</th><th>是否批准</th></tr>
+    {% for f in fields %}
+    <tr>
+      <td>{{ f.field_hz }}{{ f.field_name }}</td>
+      <td>{{ f.old_value|default:"空" }}</td>
+      <td>{{ f.new_value|default:"空" }}</td>
+      <td>{% if f.is_ok == "1" %}已批准{% else %}待批{% endif %}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="4" class="empty-inline">删除申请不带字段明细</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+{% if sq.zt == "0" %}
+<form method="post" action="">
+  {% csrf_token %}
+  <div class="formtable">
+    <table>
+      <tr>
+        <th style="width:200px">审批意见：</th>
+        <td><textarea name="opinion" style="width:520px;height:70px"></textarea>
+          <div class="muted">批准后系统直接改人员记录（删除申请只打删除标记）；不批准必须填理由</div></td>
+      </tr>
+    </table>
+  </div>
+  <div class="btnbox">
+    <button type="submit" class="btn tj" name="decision" value="pass">批 准</button>
+    <button type="submit" class="btn" name="decision" value="reject">不批准</button>
+    <a class="btn" href="{{ back }}">返 回</a>
+  </div>
+</form>
+{% else %}
+<div class="btnbox"><a class="btn" href="{{ back }}">返 回</a></div>
+{% endif %}
+
+<div class="listtable">
+  <table>
+    <tr><th>时间</th><th>动作</th><th>操作人</th><th>状态变化</th><th>意见/依据</th><th>IP</th></tr>
+    {% for log in audits %}
+    <tr>
+      <td>{{ log.created_at|date:"Y-m-d H:i:s" }}</td>
+      <td>{{ log.get_action_display }}</td>
+      <td>{{ log.actor_name|default:"—" }}</td>
+      <td>{{ log.from_state|default:"—" }} → {{ log.to_state|default:"—" }}</td>
+      <td>{{ log.basis|default:"" }}</td>
+      <td>{{ log.ip|default:"—" }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="6" class="empty-inline">没有审计记录</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

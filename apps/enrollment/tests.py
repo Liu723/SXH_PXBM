@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.legacy.models import LegacyRow
 
-from . import cert_pdf, legacy_major, services
+from . import cert_pdf, legacy_major, services, unit_apply
 from .forms import ApplicationForm, PromiseForm
 from .models import (
     Application,
@@ -37,6 +37,9 @@ from .models import (
     CertificateNumberLedger,
     CertificateSubject,
     CityAccount,
+    ConfigPara,
+    DwSubmit2,
+    DwZhmmSq2,
     EduBatch,
     EduEnrollment,
     EduTask,
@@ -44,6 +47,8 @@ from .models import (
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
+    ManEditSq,
+    ManEditSqField,
     Material,
     OpPublicity,
     OpRecallItem,
@@ -3935,4 +3940,482 @@ class RootEntryTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.assertEqual(resp["Location"], "/")
         self.assertEqual(self.client.get("/").status_code, 302)
+
+
+class RegistrationReviewTests(TestCase):
+    """注册审核六栏：提交→待审→通过/退回→再提交、配置开关、照片写库、修改申请落库、审计。
+
+    老表口径：`dw_submit2`（新/老注册、完善）、`man_edit_sq`（人员修改删除）、
+    `pxbm_photo.zt`（照片）、`config_paras`（三个审核开关）。
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.province = User.objects.create_user("reg-prov", password="pw", is_staff=True)
+        cls.unit = Unit.objects.create(
+            dwid="dw-reg", name="注册检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.unit_user = User.objects.create_user("reg-unit", password="pw")
+        UnitAccount.objects.create(user=cls.unit_user, unit=cls.unit)
+        # 没有绑定单位的账号：走「单位注册」
+        cls.applicant = User.objects.create_user("reg-new", password="pw")
+        # 另一家单位，用来验越权
+        cls.other_unit = Unit.objects.create(
+            dwid="dw-reg2", name="别人检测有限公司", area_code="01", area_name="杭州"
+        )
+        cls.other_pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            u_id="u-reg-other",
+            dwid=cls.other_unit.dwid,
+            dwm=cls.other_unit.name,
+            xm="别人",
+            sfzhm=ID_FEMALE_1980,
+            addt=timezone.now(),
+        )
+        cls.pxbm = PxbmRegistration.objects.create(
+            id=new_id(),
+            u_id="u-reg-1",
+            dwid=cls.unit.dwid,
+            dwm=cls.unit.name,
+            xm="张三",
+            xb="男",
+            sfzhm=ID_MALE_1980,
+            xl="大专",
+            area_code="01",
+            area_name="杭州",
+            kmm="混凝土",
+            addt=timezone.now(),
+        )
+        cls.photo = PxbmPhoto.objects.create(
+            id="photo-reg-1",
+            xm="张三",
+            sfzhm=ID_MALE_1980,
+            dwid=cls.unit.dwid,
+            dwm=cls.unit.name,
+            photo=JPEG,
+            zt=PxbmPhoto.ZT_PENDING,
+            addt=timezone.now(),
+        )
+        cls.empty_photo = PxbmPhoto.objects.create(
+            id="photo-reg-2", xm="没照片", zt=PxbmPhoto.ZT_PENDING, addt=timezone.now()
+        )
+
+    # --------------------------------------------------------------- 工具
+    def _register_form(self, **overrides) -> dict:
+        data = {
+            "name": "新注册检测有限公司",
+            "area_code": "01",
+            "dwty": "jc",
+            "tax_bh": "91330000TEST01",
+            "address": "杭州市西湖区",
+            "lxr": "李四",
+            "tel": "0571-88880000",
+            "tel_move": "13900000000",
+            "email": "new@example.com",
+            "pxzh": "neworg",
+            "pxmm": "Pw123456",
+        }
+        data.update(overrides)
+        return data
+
+    def _submit_new(self, **overrides) -> DwSubmit2:
+        self.client.force_login(self.applicant)
+        resp = self.client.post(
+            reverse("enrollment:unit-register", args=["0"]), self._register_form(**overrides)
+        )
+        self.assertEqual(resp.status_code, 302)
+        return DwSubmit2.objects.filter(applicant=self.applicant).order_by("-addt").first()
+
+    def _review_url(self, key: str, pk: str) -> str:
+        return reverse("enrollment:unit-registration-review", args=[key, pk])
+
+    # ------------------------------------------------- 提交 → 通过 → 建号
+    def test_new_registration_submit_approve_creates_unit_and_account(self):
+        sub = self._submit_new()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING)
+        self.assertEqual(sub.ty, DwSubmit2.TY_NEW)
+        self.assertTrue(sub.ip)
+        # 机构侧能看到自己的待审状态
+        home = self.client.get(reverse("enrollment:unit-home"))
+        self.assertContains(home, "未审批")
+        # 省协会审批页能打开并看到提交内容
+        self.client.force_login(self.province)
+        page = self.client.get(self._review_url("xhsh_newDwSh", sub.id))
+        self.assertContains(page, "新注册检测有限公司")
+        self.assertContains(page, "91330000TEST01")
+        resp = self.client.post(
+            self._review_url("xhsh_newDwSh", sub.id),
+            {"decision": "pass", "opinion": "材料齐全"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PASSED)
+        self.assertIsNotNone(sub.sh_t)
+        self.assertEqual(sub.yj, "材料齐全")
+
+        unit = Unit.objects.get(name="新注册检测有限公司")
+        self.assertEqual(unit.area_code, "01")
+        self.assertEqual(sub.dwid, unit.dwid)
+        account_user = User.objects.get(username="neworg")
+        self.assertTrue(account_user.check_password("Pw123456"))
+        account = UnitAccount.objects.get(user=account_user)
+        self.assertEqual(account.unit_id, unit.id)
+
+        # 新机构登录后看到自己的单位
+        self.client.force_login(account_user)
+        home = self.client.get(reverse("enrollment:unit-home"))
+        self.assertContains(home, "新注册检测有限公司")
+        self.assertEqual(home.status_code, 200)
+
+        # 审计留痕：谁/何时/动作/from→to/IP
+        logs = AuditLog.objects.filter(
+            object_type=AuditLog.OBJECT_UNIT_REGISTER, object_id=sub.id
+        )
+        actions = set(logs.values_list("action", flat=True))
+        self.assertIn(AuditLog.ACTION_SUBMIT, actions)
+        self.assertIn(AuditLog.ACTION_APPROVE, actions)
+        approve = logs.get(action=AuditLog.ACTION_APPROVE)
+        self.assertEqual(approve.from_state, DwSubmit2.ZT_PENDING)
+        self.assertEqual(approve.to_state, DwSubmit2.ZT_PASSED)
+        self.assertEqual(approve.actor_name, "reg-prov")
+        self.assertTrue(approve.ip)
+
+    def test_approve_twice_is_rejected(self):
+        sub = self._submit_new()
+        self.client.force_login(self.province)
+        url = self._review_url("xhsh_newDwSh", sub.id)
+        self.client.post(url, {"decision": "pass"})
+        sub.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            unit_apply.approve_registration(sub, actor=self.province)
+
+    # ------------------------------------------------ 退回必填理由 + 再提交
+    def test_reject_needs_reason_then_resubmit_reuses_row(self):
+        sub = self._submit_new()
+        self.client.force_login(self.province)
+        url = self._review_url("xhsh_newDwSh", sub.id)
+
+        self.client.post(url, {"decision": "reject", "opinion": ""})
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING, "没填理由不能退回")
+        self.assertFalse(
+            AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_UNIT_REGISTER,
+                object_id=sub.id,
+                action=AuditLog.ACTION_RETURN,
+            ).exists()
+        )
+
+        self.client.post(url, {"decision": "reject", "opinion": "营业执照看不清"})
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_REJECTED)
+        self.assertEqual(sub.yj, "营业执照看不清")
+
+        # 机构看到退回理由，改完再提交：复用同一条记录，状态回 0
+        self.client.force_login(self.applicant)
+        home = self.client.get(reverse("enrollment:unit-home"))
+        self.assertContains(home, "营业执照看不清")
+        resp = self.client.post(
+            reverse("enrollment:unit-register", args=["0"]),
+            self._register_form(address="杭州市滨江区（已改）"),
+        )
+        self.assertEqual(resp.status_code, 302)
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING)
+        self.assertEqual(sub.address, "杭州市滨江区（已改）")
+        self.assertEqual(sub.yj, "")
+        self.assertIsNone(sub.sh_t)
+        self.assertEqual(
+            DwSubmit2.objects.filter(applicant=self.applicant, ty=DwSubmit2.TY_NEW).count(), 1
+        )
+        again = (
+            AuditLog.objects.filter(object_id=sub.id, action=AuditLog.ACTION_SUBMIT)
+            .order_by("-created_at")
+            .first()
+        )
+        self.assertEqual(again.from_state, DwSubmit2.ZT_REJECTED)
+
+        self.client.force_login(self.province)
+        self.client.post(url, {"decision": "pass", "opinion": "这次可以"})
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PASSED)
+
+    # ----------------------------------------------------- 配置开关真起作用
+    def test_config_switch_makes_registration_skip_audit(self):
+        self.client.force_login(self.province)
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhsh_config", "config-save"]),
+            {"newDw": "0", "oldDw": "0", "resetPwd": "0"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(unit_apply.config_value(unit_apply.CONFIG_NEW_DW), "0")
+        page = self.client.get(reverse("enrollment:screen", args=["xhsh_config"]))
+        self.assertContains(page, 'value="0" selected')
+
+        sub = self._submit_new(name="免审检测有限公司", pxzh="autoor")
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PASSED, "配置为不需要审核时应自动通过")
+        self.assertEqual(sub.is_auto_sh, "1")
+        unit = Unit.objects.get(name="免审检测有限公司")
+        self.assertTrue(UnitAccount.objects.filter(user__username="autoor", unit=unit).exists())
+
+        # 开关打回「需要审核」后，新提交又变待审
+        self.client.force_login(self.province)
+        self.client.post(
+            reverse("enrollment:screen-action", args=["xhsh_config", "config-save"]),
+            {"newDw": "1", "oldDw": "0", "resetPwd": "0"},
+        )
+        other = User.objects.create_user("reg-new2", password="pw")
+        self.client.force_login(other)
+        self.client.post(
+            reverse("enrollment:unit-register", args=["0"]),
+            self._register_form(name="再交检测有限公司", pxzh="neworg2"),
+        )
+        sub2 = DwSubmit2.objects.get(applicant=other)
+        self.assertEqual(sub2.zt, DwSubmit2.ZT_PENDING)
+
+    def test_config_page_only_for_province(self):
+        self.client.force_login(self.unit_user)
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhsh_config", "config-save"]),
+            {"newDw": "0", "oldDw": "0", "resetPwd": "0"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(unit_apply.config_value(unit_apply.CONFIG_NEW_DW), "1")
+
+    # ------------------------------------------------------------- 越权
+    def test_org_and_city_cannot_review(self):
+        sub = self._submit_new()
+        city_group, _ = Group.objects.get_or_create(name="地市协会")
+        city = User.objects.create_user("reg-city", password="pw")
+        city.groups.add(city_group)
+        CityAccount.objects.create(user=city, area_code="01", area_name="杭州")
+        photo_url = reverse("enrollment:photo-review-decide", args=["xhsh_photoSh", self.photo.id, "pass"])
+        for user in (self.unit_user, city):
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(self._review_url("xhsh_newDwSh", sub.id)).status_code, 403)
+            self.assertEqual(self.client.get(reverse("enrollment:zhmm-review", args=["xhsh_config"])).status_code, 403)
+            self.assertEqual(self.client.post(photo_url).status_code, 403)
+        # 地市/省协会也不该看到机构侧的「单位信息与申请」
+        self.client.force_login(city)
+        self.assertEqual(self.client.get(reverse("enrollment:unit-home")).status_code, 403)
+        self.photo.refresh_from_db()
+        self.assertEqual(self.photo.zt, PxbmPhoto.ZT_PENDING)
+        sub.refresh_from_db()
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING)
+
+    def test_change_request_is_scoped_to_own_unit(self):
+        self.client.force_login(self.unit_user)
+        resp = self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {
+                "u_id": self.other_pxbm.id,
+                "ty": ManEditSq.TY_EDIT,
+                "reason": "改名字",
+                "xm": "别人二",
+            },
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertFalse(ManEditSq.objects.exists())
+
+    # ------------------------------------------------------- 照片审核写库
+    def test_photo_decide_writes_zt_and_audit(self):
+        self.client.force_login(self.province)
+        pass_url = reverse("enrollment:photo-review-decide", args=["xhsh_photoSh", self.photo.id, "pass"])
+        reject_url = reverse(
+            "enrollment:photo-review-decide", args=["xhsh_photoSh", self.empty_photo.id, "reject"]
+        )
+        # GET 不能改状态
+        self.assertEqual(self.client.get(pass_url).status_code, 403)
+        self.assertEqual(self.client.post(pass_url).status_code, 302)
+        self.assertEqual(self.client.post(reject_url).status_code, 302)
+
+        self.photo.refresh_from_db()
+        self.empty_photo.refresh_from_db()
+        self.assertEqual(self.photo.zt, PxbmPhoto.ZT_PASSED)
+        self.assertIsNotNone(self.photo.edit_t)
+        self.assertEqual(self.empty_photo.zt, PxbmPhoto.ZT_REJECTED)
+
+        log = AuditLog.objects.get(
+            object_type=AuditLog.OBJECT_PHOTO,
+            object_id=self.photo.id,
+            action=AuditLog.ACTION_PHOTO_PASS,
+        )
+        self.assertEqual(log.to_state, PxbmPhoto.ZT_PASSED)
+        self.assertEqual(log.actor_name, "reg-prov")
+
+        image = self.client.get(
+            reverse("enrollment:photo-review-image", args=["xhsh_photoSh", self.photo.id])
+        )
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image["Content-Type"], "image/jpeg")
+        self.assertEqual(b"".join(image.streaming_content) if image.streaming else image.content, JPEG)
+        missing = self.client.get(
+            reverse("enrollment:photo-review-image", args=["xhsh_photoSh", self.empty_photo.id])
+        )
+        self.assertEqual(missing.status_code, 404)
+
+    def test_photo_screen_shows_real_state_and_buttons(self):
+        self.client.force_login(self.province)
+        page = self.client.get(reverse("enrollment:screen", args=["xhsh_photoSh"]))
+        self.assertContains(page, "张三")
+        self.assertContains(page, "设为通过")
+        self.assertContains(page, "设为不通过")
+        self.assertContains(page, "/photo/photo-reg-1/image/")
+        self.assertNotContains(page, "后端未实现")
+
+    # --------------------------------------------- 人员修改申请审批后真落库
+    def test_person_change_edit_applies_to_pxbm(self):
+        self.client.force_login(self.unit_user)
+        resp = self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {
+                "u_id": self.pxbm.id,
+                "ty": ManEditSq.TY_EDIT,
+                "reason": "学历填错了",
+                "contact": "13800000000",
+                "xm": "张三丰",
+                "xl": "本科",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        sq = ManEditSq.objects.get()
+        self.assertEqual(sq.zt, ManEditSq.ZT_PENDING)
+        self.assertEqual(sq.u_id, self.pxbm.u_id)
+        self.assertEqual(ManEditSqField.objects.filter(fid=sq.id).count(), 2)
+
+        self.client.force_login(self.province)
+        url = reverse("enrollment:person-change-review", args=["xhsh_uEditDelSq", sq.id])
+        page = self.client.get(url)
+        self.assertContains(page, "张三丰")
+        self.client.post(url, {"decision": "pass", "opinion": "核对无误"})
+
+        self.pxbm.refresh_from_db()
+        sq.refresh_from_db()
+        self.assertEqual(self.pxbm.xm, "张三丰")
+        self.assertEqual(self.pxbm.xl, "本科")
+        self.assertEqual(sq.zt, ManEditSq.ZT_PASSED)
+        self.assertEqual(sq.edited, "1")
+        self.assertIsNotNone(sq.edit_t)
+        self.assertEqual(ManEditSqField.objects.filter(fid=sq.id, is_ok="1").count(), 2)
+
+        types = set(
+            AuditLog.objects.filter(
+                object_type=AuditLog.OBJECT_PERSON_CHANGE, object_id=sq.id
+            ).values_list("action", flat=True)
+        )
+        self.assertIn(AuditLog.ACTION_SUBMIT, types)
+        self.assertIn(AuditLog.ACTION_APPROVE, types)
+        # 修改历史表能查到前后值
+        history = unit_apply.change_history(self.pxbm)
+        self.assertEqual(len(history), 1)
+        old_values = {f.field_name: f.old_value for f in history[0]["fields"]}
+        self.assertEqual(old_values["xm"], "张三")
+
+    def test_person_change_delete_marks_only(self):
+        self.client.force_login(self.unit_user)
+        self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {"u_id": self.pxbm.id, "ty": ManEditSq.TY_DEL, "reason": "人员已离职"},
+        )
+        sq = ManEditSq.objects.get()
+        self.assertEqual(ManEditSqField.objects.filter(fid=sq.id).count(), 0)
+        self.client.force_login(self.province)
+        self.client.post(
+            reverse("enrollment:person-change-review", args=["xhsh_uEditDelSq", sq.id]),
+            {"decision": "pass"},
+        )
+        self.pxbm.refresh_from_db()
+        self.assertEqual(self.pxbm.del_flag, "1")
+        self.assertIsNotNone(self.pxbm.del_at)
+        self.assertTrue(PxbmRegistration.objects.filter(pk=self.pxbm.pk).exists(), "不物理删")
+        self.assertNotIn(
+            self.pxbm.pk, [p.pk for p in unit_apply.unit_people(UnitAccount.objects.get(user=self.unit_user))]
+        )
+
+    def test_person_change_reject_needs_reason_and_keeps_data(self):
+        self.client.force_login(self.unit_user)
+        self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {"u_id": self.pxbm.id, "ty": ManEditSq.TY_EDIT, "reason": "改姓名", "xm": "张三改"},
+        )
+        sq = ManEditSq.objects.get()
+        self.client.force_login(self.province)
+        url = reverse("enrollment:person-change-review", args=["xhsh_uEditDelSq", sq.id])
+        self.client.post(url, {"decision": "reject", "opinion": ""})
+        sq.refresh_from_db()
+        self.assertEqual(sq.zt, ManEditSq.ZT_PENDING, "不批准必须填理由")
+        self.client.post(url, {"decision": "reject", "opinion": "与身份证不符"})
+        sq.refresh_from_db()
+        self.pxbm.refresh_from_db()
+        self.assertEqual(sq.zt, ManEditSq.ZT_REJECTED)
+        self.assertEqual(sq.yy2, "与身份证不符")
+        self.assertEqual(self.pxbm.xm, "张三")
+
+    def test_empty_change_request_is_rejected(self):
+        self.client.force_login(self.unit_user)
+        resp = self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {"u_id": self.pxbm.id, "ty": ManEditSq.TY_EDIT, "reason": "改学历", "xl": "大专"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(ManEditSq.objects.exists())
+
+    # ---------------------------------------------------- 改密申请按配置走
+    def test_password_reset_follows_config(self):
+        self.client.force_login(self.unit_user)
+        self.client.post(reverse("enrollment:unit-password"), {"mm": "NewPass123"})
+        sq = DwZhmmSq2.objects.get()
+        # 默认 zhmm_reset_sh=0：提交即生效
+        self.assertEqual(sq.zt, DwZhmmSq2.ZT_PASSED)
+        self.unit_user.refresh_from_db()
+        self.assertTrue(self.unit_user.check_password("NewPass123"))
+
+        ConfigPara.objects.update_or_create(
+            code=unit_apply.CONFIG_RESET_PWD, defaults={"v": "1"}
+        )
+        self.client.force_login(self.unit_user)
+        self.client.post(reverse("enrollment:unit-password"), {"mm": "Another123"})
+        pending = DwZhmmSq2.objects.filter(zt=DwZhmmSq2.ZT_PENDING).get()
+        self.unit_user.refresh_from_db()
+        self.assertTrue(self.unit_user.check_password("NewPass123"), "待审时不能先改密码")
+
+        self.client.force_login(self.province)
+        page = self.client.get(reverse("enrollment:zhmm-review", args=["xhsh_config"]))
+        self.assertContains(page, "reg-unit")
+        self.client.post(
+            reverse("enrollment:zhmm-review", args=["xhsh_config"]),
+            {"pk": pending.pk, "decision": "pass", "opinion": "同意"},
+        )
+        pending.refresh_from_db()
+        self.assertEqual(pending.zt, DwZhmmSq2.ZT_PASSED)
+        self.unit_user.refresh_from_db()
+        self.assertTrue(self.unit_user.check_password("Another123"))
+
+    # ------------------------------------------------- 六栏页面读的是真数据
+    def test_six_screens_read_real_rows(self):
+        sub = self._submit_new()
+        self.client.force_login(self.unit_user)
+        self.client.post(
+            reverse("enrollment:unit-person-change-new"),
+            {"u_id": self.pxbm.id, "ty": ManEditSq.TY_EDIT, "reason": "改学历", "xl": "本科"},
+        )
+        self.client.force_login(self.province)
+        new_dw = self.client.get(reverse("enrollment:screen", args=["xhsh_newDwSh"]))
+        self.assertContains(new_dw, "新注册检测有限公司")
+        self.assertContains(new_dw, "未审批")
+        self.assertNotContains(new_dw, "后端未实现")
+
+        edit_del = self.client.get(reverse("enrollment:screen", args=["xhsh_uEditDelSq"]))
+        self.assertContains(edit_del, "注册检测有限公司")
+        self.assertContains(edit_del, "学历")
+        self.assertContains(edit_del, "修改申请")
+
+        # 状态筛选真的生效
+        filtered = self.client.get(
+            reverse("enrollment:screen", args=["xhsh_newDwSh"]), {"state": "1"}
+        )
+        self.assertNotContains(filtered, "新注册检测有限公司")
+        self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING)
+
 

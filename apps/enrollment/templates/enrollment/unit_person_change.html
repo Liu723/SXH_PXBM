@@ -1,0 +1,50 @@
+{% extends "enrollment/base.html" %}
+{% block title %}人员修改删除申请{% endblock %}
+{# 机构侧：本单位人员修改删除申请列表（老 MAN_EDIT_SQ 口径） #}
+{% block content %}
+<h1 class="title">人员修改删除申请</h1>
+
+<div class="toolbar">
+  <a href="{% url 'enrollment:unit-person-change-new' %}">新建申请</a>
+  <a href="{% url 'enrollment:unit-home' %}">返回单位信息</a>
+</div>
+
+<div class="listtable">
+  <table>
+    <tr>
+      <th>类型</th><th>人员</th><th>修改内容</th><th>修改原因</th>
+      <th>申请时间</th><th>审核时间</th><th>审批意见</th><th>状态</th><th>是否已执行</th>
+    </tr>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.sq.get_ty_display }}</td>
+      <td>{{ row.sq.xm }}<br><span class="muted">{{ row.sq.sfzhm }}</span></td>
+      <td>
+        {% for f in row.fields %}
+        {{ f.field_hz }}：{{ f.old_value|default:"空" }}→{{ f.new_value|default:"空" }}{% if not forloop.last %}<br>{% endif %}
+        {% empty %}<span class="muted">删除申请不带字段明细</span>{% endfor %}
+      </td>
+      <td>{{ row.sq.yy }}</td>
+      <td>{{ row.sq.addt|date:"Y-m-d H:i" }}</td>
+      <td>{{ row.sq.sh_t|date:"Y-m-d H:i" }}</td>
+      <td>{{ row.sq.yy2|default:"" }}</td>
+      <td>
+        {% if row.sq.zt == "0" %}<span class="badge badge-submitted">未审批</span>
+        {% elif row.sq.zt == "1" %}<span class="badge badge-approved">批准</span>
+        {% elif row.sq.zt == "3" %}批准（限制字段）
+        {% else %}<span class="badge badge-returned">不批准</span>{% endif %}
+      </td>
+      <td>{% if row.sq.edited == "1" %}已执行（{{ row.sq.edit_t|date:"Y-m-d H:i" }}）{% else %}未执行{% endif %}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="9" class="empty-inline">还没有提交过申请</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>1、修改申请只放开姓名、性别、身份证号码、学历、职称、专业六项；删除申请批准后只打删除标记，不物理删除。</p>
+  <p>2、批准后系统直接代执行，结果在「是否已执行」列可见。</p>
+</div>
+{% endblock %}

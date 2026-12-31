@@ -20,7 +20,18 @@ import math
 from django.urls import reverse
 from django.utils.html import escape as esc
 
-from .models import CertificateChange, PxbmBatch, PxbmPhoto, PxbmRegistration, Unit, UnitAccount
+from . import unit_apply
+from .models import (
+    CertificateChange,
+    DwSubmit2,
+    ManEditSq,
+    ManEditSqField,
+    PxbmBatch,
+    PxbmPhoto,
+    PxbmRegistration,
+    Unit,
+    UnitAccount,
+)
 
 PAGE_SIZE = 10
 
@@ -92,85 +103,110 @@ def _areas() -> list[tuple[str, str]]:
 
 
 # --------------------------------------------------------------------- 数据
+def _state_cell(zt: str) -> str:
+    """状态列：老系统是彩色文字，不摆色块。"""
+    if zt == DwSubmit2.ZT_PASSED:
+        return '<span class="badge badge-approved">审核通过</span>'
+    if zt == DwSubmit2.ZT_REJECTED:
+        return '<span class="badge badge-returned">退回</span>'
+    return '<span class="badge badge-submitted">未审批</span>'
+
+
+def _url(text: str, url: str, *, blank: bool = False) -> dict:
+    """真实动作：直接给 URL（不再走「后端未实现」说明页）。"""
+    return {"text": text, "url": url, "blank": blank, "placeholder": False}
+
+
+def _license_cell(key: str, sub: DwSubmit2) -> str:
+    """营业执照列：有 BLOB 就给图片通道链接，没有就明说没提交。"""
+    if not sub.yyzz:
+        return '<span class="muted">本次注册没有提交</span>'
+    url = reverse("enrollment:registration-license", args=[key, sub.pk])
+    return f'<a href="{url}" target="_blank">查看图片</a>'
+
+
+def _review_url(key: str, sub: DwSubmit2) -> str:
+    return reverse("enrollment:unit-registration-review", args=[key, sub.pk])
+
+
 def _data_new_dw(request, params):
-    qs = Unit.objects.filter(is_active=True).order_by("-created_at")
+    qs = DwSubmit2.objects.filter(ty=DwSubmit2.TY_NEW).order_by("-addt")
+    if params.get("state"):
+        qs = qs.filter(zt=params["state"])
     if params.get("area"):
         qs = qs.filter(area_code=params["area"])
     if params.get("dw"):
         qs = qs.filter(name__icontains=params["dw"])
-    if params.get("state"):
-        qs = qs.none()  # 老库注册审核状态没有搬过来，先不给假数据
-    units, pg = _slice(request, qs)
+    subs, pg = _slice(request, qs)
     rows = [
         {
             "cells": [
-                esc(u.area_name or u.area_code or ""),
-                esc(u.name),
-                '<span class="muted">本次注册没有提交</span>',
-                "",
-                _fmt(u.created_at),
-                "",
-                "",
+                esc(sub.area_name or sub.area_code or ""),
+                f"{esc(sub.name or '')}<br><span class=\"muted\">{esc(sub.tax_bh or '')}</span>",
+                _license_cell("xhsh_newDwSh", sub),
+                _state_cell(sub.zt),
+                _fmt(sub.addt),
+                _fmt(sub.sh_t),
+                esc(sub.yj or ""),
             ],
-            "actions": [_act("注册信息", "new-dw-info")],
+            "actions": [_url("审批", _review_url("xhsh_newDwSh", sub))],
         }
-        for u in units
+        for sub in subs
     ]
     return rows, pg
 
 
 def _data_old_dw(request, params):
-    qs = Unit.objects.filter(is_active=True).order_by("-created_at")
+    qs = DwSubmit2.objects.filter(ty__in=[DwSubmit2.TY_OLD, DwSubmit2.TY_OLD_FULL]).order_by("-addt")
+    if params.get("state"):
+        qs = qs.filter(zt=params["state"])
     if params.get("area"):
         qs = qs.filter(area_code=params["area"])
     if params.get("dw"):
         qs = qs.filter(name__icontains=params["dw"])
-    if params.get("state"):
-        qs = qs.none()
-    units, pg = _slice(request, qs)
-    with_account = set(UnitAccount.objects.values_list("unit_id", flat=True))
+    subs, pg = _slice(request, qs)
     rows = [
         {
             "cells": [
-                esc(u.area_name or u.area_code or ""),
-                esc(u.name),
-                '<span class="muted">本次注册没有提交</span>',
-                "仅账号密码" if u.id in with_account else "",
-                "",
-                _fmt(u.created_at),
-                "",
-                "",
+                esc(sub.area_name or sub.area_code or ""),
+                f"{esc(sub.name or '')}<br><span class=\"muted\">申请账号：{esc(sub.pxzh or '未填')}</span>",
+                _license_cell("xhsh_oldDwSh", sub),
+                esc(sub.get_ty_display()),
+                _state_cell(sub.zt),
+                _fmt(sub.addt),
+                _fmt(sub.sh_t),
+                esc(sub.yj or ""),
             ],
-            "actions": [_act("前单位正式信息", "old-dw-former"), _act("本次注册信息", "old-dw-now")],
+            "actions": [_url("本次注册信息", _review_url("xhsh_oldDwSh", sub))],
         }
-        for u in units
+        for sub in subs
     ]
     return rows, pg
 
 
 def _data_dw_full(request, params):
-    qs = Unit.objects.filter(is_active=True).order_by("-updated_at")
+    qs = DwSubmit2.objects.filter(ty=DwSubmit2.TY_FULL).order_by("-addt")
+    if params.get("state"):
+        qs = qs.filter(zt=params["state"])
     if params.get("area"):
         qs = qs.filter(area_code=params["area"])
     if params.get("dw"):
         qs = qs.filter(name__icontains=params["dw"])
-    if params.get("state"):
-        qs = qs.none()
-    units, pg = _slice(request, qs)
+    subs, pg = _slice(request, qs)
     rows = [
         {
             "cells": [
-                esc(u.area_name or u.area_code or ""),
-                esc(u.name),
-                '<span class="muted">本次注册没有提交</span>',
-                "",
-                _fmt(u.updated_at),
-                "",
-                "",
+                esc(sub.area_name or sub.area_code or ""),
+                esc(sub.name or ""),
+                _license_cell("xhsh_dwFull", sub),
+                _state_cell(sub.zt),
+                _fmt(sub.addt),
+                _fmt(sub.sh_t),
+                esc(sub.yj or ""),
             ],
-            "actions": [_act("本次提交内容", "dw-full-content"), _act("审批", "dw-full-approve")],
+            "actions": [_url("审批", _review_url("xhsh_dwFull", sub))],
         }
-        for u in units
+        for sub in subs
     ]
     return rows, pg
 
@@ -188,19 +224,72 @@ def _data_photo(request, params):
     if params.get("dw"):
         qs = qs.filter(dwm__icontains=params["dw"])
     photos, pg = _slice(request, qs)
-    cards = [
-        {
-            "name": p.xm or "",
-            "sfzhm": p.sfzhm or "",
-            "state": p.get_zt_display() if p.zt else "未审核",
-            "when": _fmt(p.addt),
-            "passed": p.zt == PxbmPhoto.ZT_PASSED,
-            "rejected": p.zt == PxbmPhoto.ZT_REJECTED,
-            "actions": [_act("设为通过", "photo-pass"), _act("设为不通过", "photo-reject")],
-        }
-        for p in photos
-    ]
+    cards = []
+    for photo in photos:
+        found = unit_apply.photo_bytes(photo)
+        decide = reverse("enrollment:photo-review-decide", args=["xhsh_photoSh", photo.pk, "pass"])
+        reject = reverse("enrollment:photo-review-decide", args=["xhsh_photoSh", photo.pk, "reject"])
+        cards.append(
+            {
+                "name": photo.xm or "",
+                "sfzhm": photo.sfzhm or "",
+                "dwm": photo.dwm or "",
+                "state": photo.get_zt_display() if photo.zt else "未审核",
+                "when": _fmt(photo.addt),
+                "passed": photo.zt == PxbmPhoto.ZT_PASSED,
+                "rejected": photo.zt == PxbmPhoto.ZT_REJECTED,
+                "image_url": reverse("enrollment:photo-review-image", args=["xhsh_photoSh", photo.pk])
+                if found is not None
+                else "",
+                "pass_url": decide,
+                "reject_url": reject,
+            }
+        )
     return cards, pg
+
+
+def _data_u_edit_del(request, params):
+    qs = ManEditSq.objects.all().order_by("-addt")
+    if params.get("state"):
+        qs = qs.filter(zt=params["state"])
+    if params.get("applyDw"):
+        qs = qs.filter(dwm__icontains=params["applyDw"])
+    if params.get("target"):
+        qs = qs.filter(xm__icontains=params["target"])
+    if params.get("applyUser"):
+        qs = qs.filter(sqr__icontains=params["applyUser"])
+    squares, pg = _slice(request, qs)
+    rows = []
+    for sq in squares:
+        fields = list(ManEditSqField.objects.filter(fid=sq.id).order_by("xh"))
+        changed = "；".join(
+            f"{esc(f.field_hz or f.field_name)}：{esc(f.old_value or '空')}→{esc(f.new_value or '空')}"
+            for f in fields
+        )
+        times = f"{_fmt(sq.addt)}<br>{_fmt(sq.sh_t)}<br>{_fmt(sq.edit_t)}"
+        rows.append(
+            {
+                "cells": [
+                    f"{esc(sq.dwm or sq.dwid or '')}<br><span class=\"muted\">{esc(sq.dwid or '')}</span>",
+                    esc(sq.get_ty_display()),
+                    f"{esc(sq.xm or '')}<br><span class=\"muted\">{esc(sq.sfzhm or '')}</span>",
+                    f"{esc(sq.yy or '')}"
+                    + (f"<br><span class=\"muted\">{changed}</span>" if changed else ""),
+                    f"{esc(sq.sqr or '')}<br>{esc(sq.lxdh or '')}",
+                    times,
+                    esc(sq.yy2 or ""),
+                    _state_cell(sq.zt),
+                    "已修改/删除" if sq.edited == "1" else "未处理",
+                ],
+                "actions": [
+                    _url(
+                        "审批",
+                        reverse("enrollment:person-change-review", args=["xhsh_uEditDelSq", sq.pk]),
+                    )
+                ],
+            }
+        )
+    return rows, pg
 
 
 SPECS = {
@@ -233,6 +322,8 @@ SPECS = {
             },
         ],
         "notes": ["1、该配置是在检测机构注册时立即起作用;"],
+        "values": unit_apply.config_snapshot,
+        "extra": "zhmm_link",
     },
     "xhsh_newDwSh": {
         "step": "xhsh_newDwSh",
@@ -328,7 +419,7 @@ SPECS = {
             "操作",
         ],
         "notes": [],
-        "data": None,  # 老库申请表没搬，先空表
+        "data": _data_u_edit_del,
     },
 }
 
@@ -363,9 +454,20 @@ def build(spec: dict, request, params: dict) -> dict:
     else:
         pg = _pager(request, 0)
 
+    # 表单页（目前只有配置栏）：取值来自 CONFIG_PARAS，提交即写库
+    form = []
+    values = spec["values"]() if spec.get("values") else {}
+    for field in spec.get("form") or []:
+        item = dict(field)
+        if values:
+            item["value"] = values.get(item["name"], item.get("value", ""))
+        form.append(item)
+
     return {
         "spec": spec,
         "query": query,
+        "form": form,
+        "extra": _extra_html(spec),
         "rows": rows,
         "cards": cards,
         "pg": pg,
@@ -374,6 +476,17 @@ def build(spec: dict, request, params: dict) -> dict:
         "notes": spec.get("notes", []),
         "last_action": spec.get("last_action", True),
     }
+
+
+def _extra_html(spec: dict) -> str:
+    """配置页下方的补充入口：待审的账号密码重置申请（老库无对应栏，挂在这里）。"""
+    if spec.get("extra") != "zhmm_link":
+        return ""
+    from .models import DwZhmmSq2
+
+    pending = DwZhmmSq2.objects.filter(zt=DwZhmmSq2.ZT_PENDING).count()
+    url = reverse("enrollment:zhmm-review", args=[spec["step"]])
+    return f'<p><a href="{url}">待审的账号密码重置申请（{pending} 条）</a></p>'
 
 
 def _years() -> list[tuple[str, str]]:

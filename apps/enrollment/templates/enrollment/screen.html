@@ -7,9 +7,10 @@
 
 {% if spec.kind == "form" %}
 <form method="post" action="{% url 'enrollment:screen-action' spec.step 'config-save' %}">
+  {% csrf_token %}
   <div class="formtable">
     <table>
-      {% for f in spec.form %}
+      {% for f in form %}
       <tr>
         <th style="width:230px">{{ f.label }}</th>
         <td>
@@ -24,9 +25,10 @@
     </table>
   </div>
   <div class="btnbox">
-    <a class="btn tj" href="{% url 'enrollment:screen-action' spec.step 'config-save' %}" title="后端未实现">提 交</a>
+    <button type="submit" class="btn tj">提 交</button>
   </div>
 </form>
+{% if extra %}<div class="tisbox">{{ extra|safe }}</div>{% endif %}
 
 {% else %}
 <form name="f" method="get" action="{{ request.path }}">
@@ -61,16 +63,27 @@
 <div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:#fff;">
   {% for card in cards %}
   <div style="width:150px;background:#f9f9f7;border:1px solid #ddd;padding:4px;">
+    {% if card.image_url %}
+    <a href="{{ card.image_url }}" target="_blank"><img src="{{ card.image_url }}" alt="{{ card.name }}" class="photo" style="width:142px;height:180px;object-fit:cover;"></a>
+    {% else %}
     <div style="width:142px;height:180px;background:#eef2f5;border:1px solid #ddd;
-                display:flex;align-items:center;justify-content:center;color:#888;">{{ card.name|default:"照片" }}</div>
+                display:flex;align-items:center;justify-content:center;color:#888;">没有照片
+      <br>（老库未搬）</div>
+    {% endif %}
+    <div style="line-height:20px;">{{ card.name }}{% if card.sfzhm %}<br><span class="muted">{{ card.sfzhm }}</span>{% endif %}</div>
     <div style="line-height:20px;">
-      状态：{% if card.passed %}<span class="g" style="color:#1c7a1c;">已通过</span>{% elif card.rejected %}<span class="red">未通过</span>{% else %}未审{% endif %}
+      状态：{% if card.passed %}<span class="g" style="color:#1a7a1a;">已通过</span>{% elif card.rejected %}<span class="red">未通过</span>{% else %}未审{% endif %}
       （{{ card.when }}）
     </div>
     <div style="line-height:20px;">设置：
-      {% for a in card.actions %}
-      <a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>
-      {% endfor %}
+      <form method="post" action="{{ card.pass_url }}" style="display:inline;">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button type="submit" class="link">设为通过</button>
+      </form>
+      <form method="post" action="{{ card.reject_url }}" style="display:inline;">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button type="submit" class="link">设为不通过</button>
+      </form>
     </div>
   </div>
   {% empty %}
@@ -95,7 +108,9 @@
       {% if last_action %}
       <td>
         {% for a in row.actions %}
-          {% if a.to %}<a href="{% url a.to %}">{{ a.text }}</a>{% else %}<a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>{% endif %}
+          {% if a.url %}<a href="{{ a.url }}"{% if a.blank %} target="_blank"{% endif %}>{{ a.text }}</a>
+          {% elif a.to %}<a href="{% url a.to %}">{{ a.text }}</a>
+          {% else %}<a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>{% endif %}
         {% endfor %}
       </td>
       {% endif %}

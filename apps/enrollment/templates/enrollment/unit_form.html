@@ -1,0 +1,46 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{# 机构侧通用表单页（注册/完善/改密）：字段由视图给出，样式同老系统 formtable #}
+{% block content %}
+<h1 class="title">{{ title }}</h1>
+
+<form method="post" action="{{ action }}"{% if multipart %} enctype="multipart/form-data"{% endif %}>
+  {% csrf_token %}
+  <div class="formtable">
+    <table>
+      {% for f in fields %}
+      <tr>
+        <th style="width:200px">{{ f.label }}{% if f.required %}<span class="red">*</span>{% endif %}</th>
+        <td>
+          {% if f.kind == "select" %}
+          <select name="{{ f.name }}" style="width:260px">
+            <option value="">—请选择—</option>
+            {% for value, label in f.options %}
+            <option value="{{ value }}"{% if value == f.value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          {% elif f.kind == "file" %}
+          <input type="file" name="{{ f.name }}" accept="image/jpeg,image/png">
+          <span class="muted">jpg/png，不超过 2M</span>
+          {% elif f.kind == "password" %}
+          <input type="password" name="{{ f.name }}" value="" style="width:260px">
+          {% else %}
+          <input type="text" name="{{ f.name }}" value="{{ f.value }}" style="width:260px">
+          {% endif %}
+          {% if f.hint %}<div class="muted">{{ f.hint }}</div>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <div class="btnbox">
+    <button type="submit" class="btn tj">提 交</button>
+    <a class="btn" href="{{ back }}">返 回</a>
+  </div>
+</form>
+
+<div class="tisbox">
+  <p class="tit">温馨提示：</p>
+  <p>{{ intro }}</p>
+</div>
+{% endblock %}
