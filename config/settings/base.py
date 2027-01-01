@@ -130,6 +130,25 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --------------------------------------------------------------------------
+# 档案库 sxh_legacy（老库 MySQL 快照，**只读**）
+# --------------------------------------------------------------------------
+# 老账号清单核对要读 `man` / `dw` 原表（列名全大写的 Oracle 兼容名），
+# 与 default 同一 RDS 实例，所以默认沿用 DB_HOST/DB_PORT，只把库名指向 sxh_legacy。
+# 只用于 management 命令的 SELECT；不给路由、不参与 migrate、不建表。
+DATABASES["legacy_archive"] = {
+    "ENGINE": "django.db.backends.mysql",
+    "HOST": os.environ.get("LEGACY_DB_HOST", os.environ.get("DB_HOST", "127.0.0.1")),
+    "PORT": os.environ.get("LEGACY_DB_PORT", os.environ.get("DB_PORT", "13306")),
+    "NAME": os.environ.get("LEGACY_DB_NAME", "sxh_legacy"),
+    "USER": os.environ.get("LEGACY_DB_USER", os.environ.get("DB_USER", "pxbm_app")),
+    "PASSWORD": os.environ.get("LEGACY_DB_PASSWORD", os.environ.get("DB_PASSWORD", "")),
+    # 只读查询，用完即断，不占连接预算里给业务的额度
+    "CONN_MAX_AGE": 0,
+    "ATOMIC_REQUESTS": False,
+    "OPTIONS": {"charset": "utf8mb4", "isolation_level": "read committed"},
+}
+
+# --------------------------------------------------------------------------
 # 数据库连接预算（方案 §3.3：RDS 为共享实例，本系统硬上限 20 条）
 # --------------------------------------------------------------------------
 # 计划占用 = workers × threads（每线程最多 1 条，CONN_MAX_AGE 复用）

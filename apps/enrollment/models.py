@@ -669,6 +669,101 @@ class UnitAccount(models.Model):
         super().save(*args, **kwargs)
 
 
+class AccountAlias(models.Model):
+    """老账号 → 新账号的对照（三源收敛凭据，**不含任何口令列**）。
+
+    老系统同一批单位账号在 `MAN.ZH`（权威源）、`DW.PXZH`、`DW.KSZH` 三处并存，
+    新系统只建一个 `auth_user`，三个来源各记一行 alias 说明「这个账号从哪来」。
+    `diverged=1`：该账号在不同来源间的老口令已经不一致（迁移取 `MAN` 的值，
+    清单交协会核对，不自动重置）。`user` 允许为空——无单位归属的孤儿账号只留档不建号。
+    """
+
+    SOURCE_MAN = "MAN.ZH"
+    SOURCE_DW_PX = "DW.PXZH"
+    SOURCE_DW_KS = "DW.KSZH"
+    SOURCE_CHOICES = [
+        (SOURCE_MAN, "MAN 账号（权威源）"),
+        (SOURCE_DW_PX, "DW 培训报名账号"),
+        (SOURCE_DW_KS, "DW 考试报名账号"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="enroll_aliases",
+        verbose_name="新账号",
+    )
+    source = models.CharField("来源", max_length=8, choices=SOURCE_CHOICES)
+    old_id = models.CharField("老行主键", max_length=36)
+    old_account = models.CharField("老账号", max_length=60)
+    diverged = models.BooleanField("多来源口令不一致", default=False)
+    imported_at = models.DateTimeField("导入时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_account_alias"
+        verbose_name = "老账号对照"
+        verbose_name_plural = "老账号对照"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source", "old_id"], name="uniq_account_alias_source_row"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["old_account"], name="idx_eacct_alias_account"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_source_display()} {self.old_account}"
+
+
+class AccountState(models.Model):
+    """账号运行态（`auth_user` 加不了列的位都放这里，**不含口令**）。
+
+    `auth_user` 是身份与哈希的唯一出处；强制改密、失败计数、锁定、老库来源
+    这些位可以随账号重建，所以单独一张表，删账号时一并 CASCADE。
+    """
+
+    LEGACY_MAN = "MAN"
+    LEGACY_DW_PX = "DW_PX"
+    LEGACY_DW_KS = "DW_KS"
+    LEGACY_NEW = "NEW"
+    LEGACY_CHOICES = [
+        (LEGACY_MAN, "MAN 账号"),
+        (LEGACY_DW_PX, "DW 培训账号"),
+        (LEGACY_DW_KS, "DW 考试账号"),
+        (LEGACY_NEW, "新系统自建"),
+    ]
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        db_column="user_id",
+        related_name="enroll_state",
+        verbose_name="登录账号",
+    )
+    must_change_password = models.BooleanField("强制改密", default=False)
+    password_updated_at = models.DateTimeField("最近一次改密时间", null=True, blank=True)
+    failed_count = models.IntegerField("连续失败次数", default=0)
+    locked_until = models.DateTimeField("锁定截止", null=True, blank=True)
+    last_login_ip = models.CharField("最近登录IP", max_length=64, blank=True, default="")
+    legacy_source = models.CharField(
+        "账号来源", max_length=8, choices=LEGACY_CHOICES, default=LEGACY_NEW
+    )
+    legacy_migrated_at = models.DateTimeField("老库导入时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "enroll_account_state"
+        verbose_name = "账号运行态"
+        verbose_name_plural = "账号运行态"
+
+    def __str__(self) -> str:
+        return f"{self.user_id} {self.get_legacy_source_display()}"
+
+
 class Application(models.Model):
     """报名扩展：老表放不下的状态与动作位。
 

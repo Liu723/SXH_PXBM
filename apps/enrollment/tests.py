@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
+from django.contrib.auth import authenticate
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5385,3 +5386,40 @@ class UnitLibraryTests(TestCase):
         )
         self.assertEqual(resp.status_code, 404)
         self.assertContains(resp, "人员不存在", status_code=404)
+
+
+class CaseSensitiveAccountTests(TestCase):
+    """用户名区分大小写：与老库 Oracle 的二进制比较一致。
+
+    `auth_user.username` 是 `utf8mb4_bin`（迁移 0023），所以 `ZSJC` 与 `zsjc` 是两个账号，
+    各自能登、错大小写登不进；链路上不许加 `iexact` / `lower()` 之类的大小写兜底。
+    """
+
+    def setUp(self):
+        self.upper = User.objects.create_user("ZSJC", password="pw-upper")
+        self.lower = User.objects.create_user("zsjc", password="pw-lower")
+
+    def test_case_variants_are_two_accounts(self):
+        self.assertNotEqual(self.upper.pk, self.lower.pk)
+        self.assertEqual(User.objects.filter(username="ZSJC").count(), 1)
+        self.assertEqual(User.objects.filter(username="zsjc").count(), 1)
+
+    def test_each_case_logs_in_with_own_password(self):
+        self.assertEqual(authenticate(username="ZSJC", password="pw-upper").pk, self.upper.pk)
+        self.assertEqual(authenticate(username="zsjc", password="pw-lower").pk, self.lower.pk)
+
+    def test_wrong_case_cannot_log_in(self):
+        self.assertIsNone(authenticate(username="ZsJc", password="pw-upper"))
+        self.assertIsNone(authenticate(username="ZsJc", password="pw-lower"))
+        # 换口令也不行：错大小写就是另一个账号
+        self.assertIsNone(authenticate(username="ZSJC", password="pw-lower"))
+
+    def test_login_view_rejects_wrong_case(self):
+        resp = self.client.post(
+            reverse("login"), {"username": "Zsjc", "password": "pw-upper"}
+        )
+        self.assertEqual(resp.status_code, 200)  # 留在登录页，未登录成功
+        self.assertNotIn("_auth_user_id", self.client.session)
+        resp = self.client.post(reverse("login"), {"username": "ZSJC", "password": "pw-upper"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.upper.pk)
