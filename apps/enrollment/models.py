@@ -224,6 +224,90 @@ class PxbmPhoto(models.Model):
         return f"{self.xm or ''} 照片"
 
 
+class Man(models.Model):
+    """`MAN` 人员库（57 列 1:1 兼容层，一人多条历史原样保留，不去重）。
+
+    列名与枚举照老库；**宽度**说明：staging 只导了列名没导出 `all_tab_columns`，
+    所以共用列（与 `pxbm` 同名）沿用 `pxbm` 的字典宽度（`xm/xb/xl/zc/zy/sfzhm`
+    等），MAN 独有列按 `legacy_row(MAN)` 6.4 万行实测最大值向上取档，宁宽不窄，
+    避免截断；类型按实测判定（`YYYY-MM-DD` 走日期、纯数字走整数）。
+
+    这张表是人（不是报名）：同一个人可以有多条（历史/重入），导入命令不做去重，
+    业务侧按身份证取「最新有效」一条（`import_yida_practice_units` 即如此）。
+    没有 BLOB 列，无需外置。
+    """
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    mid = models.CharField("单位人员序号ID", max_length=36, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    xh = models.IntegerField("序号", null=True, blank=True)
+    xm = models.CharField("姓名", max_length=32, null=True, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    csrq = models.DateTimeField("出生日期", null=True, blank=True)
+    area_code = models.CharField("地区代码", max_length=2, null=True, blank=True, default="")
+    tel_move = models.CharField("移动电话", max_length=32, null=True, blank=True, default="")
+    xl = models.CharField("学历", max_length=60, null=True, blank=True, default="")
+    xl_code = models.CharField("学历代码", max_length=2, null=True, blank=True, default="")
+    xl_get_year = models.CharField("学历取得年度", max_length=4, null=True, blank=True, default="")
+    xl_zy = models.CharField("学历专业", max_length=32, null=True, blank=True, default="")
+    zc = models.CharField("职称", max_length=36, null=True, blank=True, default="")
+    zc_code = models.CharField("职称代码", max_length=2, null=True, blank=True, default="")
+    zc_get_year = models.CharField("职称取得年度", max_length=4, null=True, blank=True, default="")
+    zc_zy = models.CharField("职称专业", max_length=32, null=True, blank=True, default="")
+    zc_zsh = models.CharField("职称证书号", max_length=32, null=True, blank=True, default="")
+    zy = models.CharField("专业", max_length=60, null=True, blank=True, default="")
+    zy_code = models.CharField("专业代码", max_length=2, null=True, blank=True, default="")
+    gzx = models.CharField("工作岗位", max_length=16, null=True, blank=True, default="")
+    gznx = models.IntegerField("工作年限", null=True, blank=True)
+    byxx = models.CharField("毕业学校", max_length=16, null=True, blank=True, default="")
+    by_t = models.DateTimeField("毕业时间", null=True, blank=True)
+    from_f = models.CharField("数据来源", max_length=64, null=True, blank=True, default="")
+    add_ty = models.CharField("添加类型", max_length=8, null=True, blank=True, default="")
+    addt = models.DateTimeField("添加时间", null=True, blank=True)
+    add_self = models.CharField("是否自己添加", max_length=2, null=True, blank=True, default="0")
+    zh = models.CharField("登录账号", max_length=32, null=True, blank=True, default="")
+    mm = models.CharField("登录密码", max_length=32, null=True, blank=True, default="")
+    sgz_bh = models.CharField("上岗证编号", max_length=6, null=True, blank=True, default="")
+    sgz_n = models.IntegerField("上岗证次数", null=True, blank=True)
+    fzrq = models.DateTimeField("发证日期", null=True, blank=True)
+    hzrq = models.DateTimeField("换证日期", null=True, blank=True)
+    hzrq2 = models.DateTimeField("换证日期2", null=True, blank=True)
+    pxzxh = models.IntegerField("培训证序号", null=True, blank=True)
+    px_fzrq = models.DateTimeField("培训证发证日期", null=True, blank=True)
+    px_hzrq = models.DateTimeField("培训证换证日期", null=True, blank=True)
+    px_hzrq2 = models.DateTimeField("培训证换证日期2", null=True, blank=True)
+    play_hzrq1 = models.CharField("换证年月1", max_length=8, null=True, blank=True, default="")
+    play_hzrq2 = models.CharField("换证年月2", max_length=8, null=True, blank=True, default="")
+    is_have_pxz = models.CharField("是否有培训证", max_length=2, null=True, blank=True, default="0")
+    is_jc = models.CharField("是否检测人员", max_length=2, null=True, blank=True, default="0")
+    is_lock = models.CharField("是否锁定", max_length=2, null=True, blank=True, default="0")
+    is_may_del = models.CharField("是否可删", max_length=2, null=True, blank=True, default="0")
+    is_edit = models.CharField("是否可改", max_length=2, null=True, blank=True, default="0")
+    is_member = models.CharField("是否会员", max_length=2, null=True, blank=True, default="0")
+    is_sub_com = models.CharField("是否分包单位", max_length=2, null=True, blank=True, default="0")
+    is_zj_sl = models.CharField("是否直接受理", max_length=2, null=True, blank=True, default="0")
+    ksbm_mp = models.CharField("考试报名密码标记", max_length=2, null=True, blank=True, default="0")
+    ksbm_mp2 = models.CharField("考试报名密码标记2", max_length=8, null=True, blank=True, default="")
+    land_ty = models.CharField("登录类型", max_length=4, null=True, blank=True, default="")
+    mycx = models.CharField("mycx", max_length=2, null=True, blank=True, default="")
+    sh_result = models.CharField("审核结果", max_length=2, null=True, blank=True, default="0")
+    not_sl_hgz = models.CharField("不发合格证", max_length=2, null=True, blank=True, default="0")
+    change_n = models.IntegerField("变更次数", null=True, blank=True)
+
+    class Meta:
+        db_table = "man"
+        verbose_name = "人员库"
+        verbose_name_plural = "人员库"
+        indexes = [
+            models.Index(fields=["sfzhm"], name="idx_man_sfzhm"),
+            models.Index(fields=["dwid"], name="idx_man_dwid"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.xm or ''} {self.sfzhm or ''}".strip()
+
+
 # ---------------------------------------------------------------------------
 # 新域外围表
 # ---------------------------------------------------------------------------

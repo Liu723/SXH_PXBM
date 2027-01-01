@@ -48,6 +48,7 @@ from .models import (
     ExamPlan,
     KsglKscjPxz,
     KsglKscc,
+    Man,
     ManEditSq,
     ManEditSqField,
     Material,
@@ -3253,6 +3254,19 @@ class DwSubmitImportTests(TestCase):
         with mock.patch.dict(connection.settings_dict, {"NAME": "sxh_pxbm_rehearsal"}):
             self.assertEqual(ensure_rehearsal_db(), "sxh_pxbm_rehearsal")
 
+    def test_refresh_applicant_when_account_appears(self):
+        """账号后来建起来：重跑只补 applicant_id，不动审批状态。"""
+        DwSubmit2.objects.create(id="SUB-BY-ACCOUNT", ty="1", zt="2", name="老单位A", pxzh="old-org")
+        user = User.objects.get(username="old-org")
+        out = StringIO()
+        call_command("import_dw_submits", stdout=out, verbosity=0)
+
+        sub = DwSubmit2.objects.get(pk="SUB-BY-ACCOUNT")
+        self.assertEqual(sub.applicant_id, user.id)
+        self.assertEqual(sub.zt, "2")
+        self.assertEqual(DwSubmit2.objects.count(), 3)
+        self.assertIn("重标账号 1", out.getvalue())
+
 
 class ManEditSqImportTests(TestCase):
     """人员修改删除申请：MAN_EDIT_SQ + MAN_EDIT_SQ_FIELDS，对不上人员也保留。"""
@@ -3504,6 +3518,144 @@ class PxbmPhotoImportTests(TestCase):
             )
             self.assertIn("抽样 1 家单位", out.getvalue())
 
+
+
+class PxbmImportTests(TestCase):
+    """培训报名：PXBM_YYYY + PXBM → pxbm_yyyy / pxbm，1:1 照抄、幂等、异常只计数。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.existing = PxbmRegistration.objects.create(id="PXBM-EXIST", xm="库里已有", dwid="DW-A")
+        LegacyRow.objects.create(
+            source_table="PXBM_YYYY",
+            source_rowid="B1",
+            row_hash="b1",
+            payload={
+                "ID": "BATCH-1",
+                "YYYY": "2020",
+                "DJC": "01",
+                "T1": "2020-03-01 00:00:00",
+                "T2": "2020-04-01 00:00:00",
+                "BZ": "全省",
+                "ADDT": "2020-02-20 09:00:00",
+                "ALLOW_PR": "0",
+                "MOVE_N": "0",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="PXBM",
+            source_rowid="R1",
+            row_hash="h1",
+            payload={
+                "ID": "PXBM-1",
+                "YYYY": "2020",
+                "DJC": "01",
+                "XM": "张三",
+                "XB": "男",
+                "SFZHM": ID_MALE_1980,
+                "ZT": "2",
+                "FS": "95.5",
+                "FS2": "88",
+                "KM_CODE": "02",
+                "KMM": "见证取样检测（通用）",
+                "DWID": "DW-A",
+                "DWM": "老单位A",
+                "ADDT": "2020-03-16 14:09:49",
+                "IS_FP": "0",
+            },
+        )
+        LegacyRow.objects.create(
+            source_table="PXBM",
+            source_rowid="R2",
+            row_hash="h2",
+            payload={"ID": "PXBM-2", "YYYY": "2020", "DJC": "01", "XM": "李四", "SFZHM": "123"},
+        )
+        LegacyRow.objects.create(
+            source_table="PXBM",
+            source_rowid="R3",
+            row_hash="h3",
+            payload={"ID": "PXBM-EXIST", "YYYY": "2020", "DJC": "01", "XM": "库里已有"},
+        )
+
+    def test_import_keeps_old_values_and_counts_anomalies(self):
+        out = StringIO()
+        call_command("import_pxbm", stdout=out, verbosity=0)
+
+        self.assertTrue(PxbmBatch.objects.filter(pk="BATCH-1", yyyy="2020", djc="01").exists())
+        self.assertEqual(PxbmRegistration.objects.count(), 3)
+        row = PxbmRegistration.objects.get(pk="PXBM-1")
+        self.assertEqual((row.xm, row.zt, str(row.fs)), ("张三", "2", "95.50"))
+        self.assertEqual(
+            timezone.localtime(row.addt).strftime("%Y-%m-%d %H:%M"), "2020-03-16 14:09"
+        )
+        self.assertEqual(row.del_flag, "0")
+
+        self.assertEqual(PxbmRegistration.objects.get(pk="PXBM-2").sfzhm, "123")
+        text = out.getvalue()
+        self.assertIn("跳过（已存在） 1", text)
+        self.assertIn("身份证不合法 1", text)
+
+    def test_import_is_idempotent_and_dry_run_writes_nothing(self):
+        call_command("import_pxbm", "--dry-run", verbosity=0)
+        self.assertEqual(PxbmRegistration.objects.count(), 1)
+        self.assertEqual(PxbmBatch.objects.count(), 0)
+
+        call_command("import_pxbm", verbosity=0)
+        call_command("import_pxbm", verbosity=0)
+        self.assertEqual(PxbmRegistration.objects.count(), 3)
+        self.assertEqual(PxbmBatch.objects.count(), 1)
+
+    def test_limit_only_takes_first_rows(self):
+        call_command("import_pxbm", "--limit", "1", verbosity=0)
+        self.assertEqual(PxbmRegistration.objects.count(), 2)
+
+
+class ManImportTests(TestCase):
+    """人员库：MAN → man，一人多条原样保留、异常只计数、幂等。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        for rowid, old_id, sfzhm, xm in (
+            ("R1", "MAN-1", ID_MALE_1980, "王利民"),
+            ("R2", "MAN-2", ID_MALE_1980, "王利民"),
+            ("R3", "MAN-3", "abc", "错证号"),
+        ):
+            LegacyRow.objects.create(
+                source_table="MAN",
+                source_rowid=rowid,
+                row_hash=rowid,
+                payload={
+                    "ID": old_id,
+                    "XM": xm,
+                    "SFZHM": sfzhm,
+                    "DWID": "DW-A",
+                    "CSRQ": "1970-06-27 00:00:00",
+                    "SGZ_BH": "002890",
+                    "SGZ_N": 1,
+                    "IS_HAVE_PXZ": "0",
+                    "ADDT": "2016-10-11 10:27:21",
+                    "XH": 2791,
+                },
+            )
+
+    def test_import_keeps_duplicate_person_rows(self):
+        out = StringIO()
+        call_command("import_man", stdout=out, verbosity=0)
+
+        self.assertEqual(Man.objects.count(), 3)
+        self.assertEqual(Man.objects.filter(sfzhm=ID_MALE_1980).count(), 2)
+        row = Man.objects.get(pk="MAN-1")
+        self.assertEqual((row.xm, row.sgz_bh, row.xh), ("王利民", "002890", 2791))
+        self.assertEqual(timezone.localtime(row.csrq).strftime("%Y-%m-%d"), "1970-06-27")
+        self.assertIn("身份证不合法 1", out.getvalue())
+
+    def test_import_is_idempotent(self):
+        call_command("import_man", "--dry-run", verbosity=0)
+        self.assertEqual(Man.objects.count(), 0)
+
+        call_command("import_man", verbosity=0)
+        call_command("import_man", verbosity=0)
+        self.assertEqual(Man.objects.count(), 3)
 
 
 class CityIsolationTests(TestCase):

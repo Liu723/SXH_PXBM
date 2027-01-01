@@ -113,3 +113,57 @@ def payloads(source_table: str) -> list[tuple[str, dict]]:
 def summary(stats: dict[str, int]) -> str:
     """`{"新建": 3, "跳过": 2}` → `新建 3、跳过 2`（顺序与传入一致）。"""
     return "、".join(f"{label} {count}" for label, count in stats.items())
+
+
+def model_kwargs(model, payload: dict, *, skip: tuple[str, ...] = ()) -> tuple[dict, dict]:
+    """老库 payload → 模型 kwargs（列名按字段名大写对齐，老库列名全大写）。
+
+    - 日期走 `parse_dt`，整数/小数字段做数值转换（转不了给 None 并计数）；
+    - 文本按列宽截断，发生截断记「字段超长」并记下列名；
+    - `skip` 里的列不映射（外键、二进制等由调用方决定）。
+    返回 `(kwargs, 体检结果)`，体检结果含 `截断行`、`超长列`、`非数值`。
+    """
+    from decimal import Decimal, InvalidOperation
+
+    kwargs: dict = {}
+    long_cols: list[str] = []
+    bad_number = 0
+    for field in model._meta.concrete_fields:
+        name = field.name
+        if name in skip or name in ("id",) or field.is_relation:
+            continue
+        kind = field.get_internal_type()
+        value = payload.get(name.upper())
+        if kind == "BinaryField":
+            continue
+        if value is None or value == "":
+            continue
+        if kind == "DateTimeField":
+            parsed = parse_dt(value)
+            if parsed is not None:
+                kwargs[name] = parsed
+            continue
+        if kind == "IntegerField":
+            try:
+                kwargs[name] = int(value)
+            except (TypeError, ValueError):
+                bad_number += 1
+            continue
+        if kind == "DecimalField":
+            try:
+                number = Decimal(str(value)).quantize(Decimal("0.01"))
+            except (InvalidOperation, TypeError, ValueError):
+                bad_number += 1
+                continue
+            if abs(number) >= Decimal(10) ** (field.max_digits - field.decimal_places):
+                bad_number += 1
+                continue
+            kwargs[name] = number
+            continue
+        raw = str(value).strip()
+        limit = getattr(field, "max_length", None)
+        if limit and len(raw) > limit:
+            long_cols.append(f"{name}({len(raw)}>{limit})")
+            raw = raw[:limit]
+        kwargs[name] = raw
+    return kwargs, {"截断行": 1 if long_cols else 0, "超长列": long_cols, "非数值": bad_number}

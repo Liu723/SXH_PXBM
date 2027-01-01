@@ -53,11 +53,14 @@ class Command(BaseCommand):
         for dwid, user_id in UnitAccount.objects.order_by("id").values_list("dwid", "user_id"):
             dw_accounts.setdefault(dwid, user_id)
         existing = set(DwSubmit2.objects.values_list("id", flat=True))
+        # 已存在的行：`applicant_id` 是补列，账号后来建起来时要能刷新
+        applicants = dict(DwSubmit2.objects.values_list("id", "applicant_id"))
 
         stats = {
             "读取": 0,
             "新建": 0,
             "跳过（已存在）": 0,
+            "重标账号": 0,
             "跳过（缺 ID）": 0,
             "对上账号": 0,
             "对不上账号": 0,
@@ -72,6 +75,7 @@ class Command(BaseCommand):
                     users=users,
                     dw_accounts=dw_accounts,
                     existing=existing,
+                    applicants=applicants,
                     dry_run=opts["dry_run"],
                 )
 
@@ -84,14 +88,11 @@ class Command(BaseCommand):
 
     # ------------------------------------------------------------------
     def _import_one(
-        self, payload: dict, stats: dict, *, users, dw_accounts, existing, dry_run: bool
+        self, payload: dict, stats: dict, *, users, dw_accounts, existing, applicants, dry_run: bool
     ) -> None:
         old_id = text(payload.get("ID"), 36)
         if not old_id:
             stats["跳过（缺 ID）"] += 1
-            return
-        if old_id in existing:
-            stats["跳过（已存在）"] += 1
             return
 
         pxzh = text(payload.get("PXZH"), 60)
@@ -100,6 +101,19 @@ class Command(BaseCommand):
         if applicant_id is None and dwid:
             applicant_id = dw_accounts.get(dwid)
         stats["对上账号" if applicant_id else "对不上账号"] += 1
+
+        if old_id in existing:
+            # 只补「能对上但当时没填」的账号，不动已绑定的，也不动审核状态
+            current = applicants.get(old_id)
+            if applicant_id and applicant_id != current:
+                stats["重标账号"] += 1
+                applicants[old_id] = applicant_id
+                if not dry_run:
+                    DwSubmit2.objects.filter(pk=old_id).update(applicant_id=applicant_id)
+            else:
+                stats["跳过（已存在）"] += 1
+            return
+
         if payload.get("YYZZ"):
             stats["执照未迁"] += 1
 

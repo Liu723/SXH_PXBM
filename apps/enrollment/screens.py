@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 
+from django.db.models import Count
 from django.urls import reverse
 from django.utils.html import escape as esc
 
@@ -627,23 +628,46 @@ def _data_create_year(request, params):
 
 
 def _data_pxbm_data(request, params):
-    def cells(b, subjects, pairs):
-        return [
-            f"{_fmt(b.addt)}<br><span class=\"muted\">{esc(b.bz)}</span>",
-            '<span class="muted">—</span><br><span class="muted">—</span>',
-            subjects,
-        ]
+    """培训报名数据：批次行 + 该批次的报名人数与科目（数据来自 `pxbm`）。
 
-    return _data_batch(
-        request,
-        params,
-        "xhpx_pxbmData",
-        cells,
-        lambda b, pairs: [
-            {"text": "管理", "action": "manage", "placeholder": False, "to": "enrollment:review-list"},
-            _act("替机构报名", "bm-for-dw"),
-        ],
-    )
+    老页面这一栏是「批次 → 报名数据」的入口，「报名数据」列显示本次报名人数；
+    这里按 `YYYY`+`DJC` 口径统计，一次聚合查完，不逐行 count。
+    """
+    qs = PxbmBatch.objects.order_by("-yyyy", "-djc")
+    if params.get("yyyy"):
+        qs = qs.filter(yyyy=params["yyyy"])
+    if params.get("djc"):
+        qs = qs.filter(djc=params["djc"])
+    batches, pg = _slice(request, qs)
+
+    totals = {(row["yyyy"], row["djc"]): row["n"] for row in PxbmRegistration.objects.values("yyyy", "djc").annotate(n=Count("id"))}
+    rows = []
+    for b in batches:
+        pairs = list(
+            PxbmRegistration.objects.filter(yyyy=b.yyyy, djc=b.djc)
+            .exclude(kmm="")
+            .values_list("km_code", "kmm")
+            .distinct()
+            .order_by("km_code")
+        )
+        subjects = "<br>".join(f"({esc(c)}) {esc(n)}" for c, n in pairs)
+        rows.append(
+            {
+                "cells": [
+                    f"{esc(b.yyyy)}年度，第{esc(b.djc)}次<br><span class=\"muted\">{esc(b.bz)}</span>",
+                    f"{_fmt(b.addt)}<br><span class=\"muted\">{esc(b.bz)}</span>",
+                    f"{_fmt(b.t1)}<br><span class=\"muted\">{_fmt(b.t2)}</span>",
+                    subjects,
+                    f"{totals.get((b.yyyy, b.djc), 0)} 人<br>"
+                    f"<span class=\"muted\">{len(pairs)} 个科目</span>",
+                ],
+                "actions": [
+                    {"text": "管理", "action": "manage", "placeholder": False, "to": "enrollment:review-list"},
+                    _act("替机构报名", "bm-for-dw"),
+                ],
+            }
+        )
+    return rows, pg
 
 
 def _data_pxbm_export(request, params):
