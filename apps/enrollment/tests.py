@@ -39,6 +39,7 @@ from .models import (
     CertificateSubject,
     CityAccount,
     ConfigPara,
+    DwMember,
     DwSubmit2,
     DwZhmmSq2,
     EduBatch,
@@ -49,7 +50,11 @@ from .models import (
     KsglKscjPxz,
     KsglKscc,
     Man,
+    ManBaseinfoEditHi,
+    ManDelKmHi,
     ManEditSq,
+    ManKm,
+    ManLockKmHi,
     ManEditSqField,
     Material,
     OpPublicity,
@@ -4916,3 +4921,467 @@ class RegistrationReviewTests(TestCase):
         self.assertEqual(sub.zt, DwSubmit2.ZT_PENDING)
 
 
+
+
+class UnitLibraryTests(TestCase):
+    """单位人员库：添加/修改单位、添加/修改人员、科目锁定/撤销、导出、审计、越权。"""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.province = User.objects.create_user("ul-prov", password="pw", is_staff=True)
+        cls.unit = Unit.objects.create(
+            dwid="dw-ul-1",
+            name="单位库测试检测有限公司",
+            area_code="01",
+            area_name="杭州",
+            address="杭州市测试路1号",
+            tax_no="91330100TEST00001",
+            lxr="张三",
+            tel="057188880001",
+            tel_move="13800000001",
+            email="test@example.com",
+            post_code="310000",
+            is_member="0",
+        )
+        cls.unit_user = User.objects.create_user("ul-unit", password="pw")
+        UnitAccount.objects.create(user=cls.unit_user, unit=cls.unit)
+        city_group, _ = Group.objects.get_or_create(name="地市协会")
+        cls.city = User.objects.create_user("ul-city", password="pw")
+        cls.city.groups.add(city_group)
+        CityAccount.objects.create(user=cls.city, area_code="01", area_name="杭州")
+
+    def setUp(self):
+        self.client.force_login(self.province)
+
+    # ---- 单位 ----
+    def test_unit_add_writes_unit_and_audit(self):
+        data = {
+            "name": "新添加检测有限公司",
+            "area_code": "01",
+            "address": "杭州市新路2号",
+            "lxr": "李四",
+            "tel": "057188880002",
+            "tel_move": "13800000002",
+            "email": "new@example.com",
+            "tax_bh": "91330100TEST00002",
+            "post_code": "310001",
+            "yyzz": SimpleUploadedFile("yyzz.jpg", b"\xff\xd8\xff\xe0" + b"0" * 20, content_type="image/jpeg"),
+        }
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-add"]), data
+        )
+        self.assertEqual(resp.status_code, 302)
+        unit = Unit.objects.get(name="新添加检测有限公司")
+        self.assertEqual(unit.area_name, "杭州")
+        self.assertEqual(unit.lxr, "李四")
+        self.assertTrue(unit.yyzz)
+        audit = AuditLog.objects.filter(
+            action=AuditLog.ACTION_UNIT_CREATE, object_id=unit.dwid
+        ).first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.ip, "127.0.0.1")
+        # 营业执照能查看
+        lic = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-license"]),
+            {"id": unit.dwid},
+        )
+        self.assertEqual(lic.status_code, 200)
+        self.assertEqual(lic["Content-Type"], "image/jpeg")
+
+    def test_unit_add_invalid_params_readable_error(self):
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-add"]),
+            {"name": "", "area_code": "", "tel": "abc"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "请输入单位名称")
+        self.assertNotIn(b"Traceback", resp.content)
+        self.assertEqual(Unit.objects.filter(name="").count(), 0)
+
+    def test_unit_edit_keeps_license_and_syncs_snapshots(self):
+        self.unit.yyzz = b"\xff\xd8\xff\xe0old"
+        self.unit.save()
+        PxbmRegistration.objects.create(
+            u_id="u-sync",
+            dwid=self.unit.dwid,
+            dwm=self.unit.name,
+            area_code="01",
+            area_name="杭州",
+            xm="同步人",
+            sfzhm="330101198001010011",
+        )
+        Man.objects.create(
+            dwid=self.unit.dwid,
+            xm="同步人",
+            sfzhm="330101198001010011",
+            area_code="01",
+            is_jc="1",
+        )
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-edit"]),
+            {
+                "id": self.unit.dwid,
+                "name": "改名不生效",
+                "area_code": "02",
+                "address": "宁波市新地址",
+                "lxr": "王五",
+                "tel": "057488880002",
+                "tel_move": "13800000003",
+                "email": "edit@example.com",
+                "tax_bh": "91330100TEST00001",
+                "post_code": "315000",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.unit.refresh_from_db()
+        self.assertEqual(self.unit.name, "单位库测试检测有限公司")
+        self.assertEqual(self.unit.area_code, "02")
+        self.assertEqual(self.unit.address, "宁波市新地址")
+        self.assertEqual(bytes(self.unit.yyzz), b"\xff\xd8\xff\xe0old")
+        self.assertEqual(
+            Man.objects.filter(dwid=self.unit.dwid).first().area_code, "02"
+        )
+        self.assertEqual(PxbmRegistration.objects.get(u_id="u-sync").area_code, "02")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_UNIT_EDIT, object_id=self.unit.dwid
+            ).exists()
+        )
+
+    # ---- 人员 ----
+    def _add_person(self, sfzhm="330101198001010011", xm="新人员"):
+        return self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-add-man"]),
+            {
+                "dwid": self.unit.dwid,
+                "xm": xm,
+                "xb": "男",
+                "sfzhm": sfzhm,
+                "xl_code": "03",
+                "xl_get_year": "2000",
+                "xl_zy": "土木工程",
+                "zc_code": "02",
+                "zc_get_year": "2010",
+                "zc_zy": "结构",
+            },
+        )
+
+    def test_person_add_and_edit_with_history_and_audit(self):
+        resp = self._add_person()
+        self.assertEqual(resp.status_code, 302)
+        man = Man.objects.get(sfzhm="330101198001010011")
+        self.assertEqual(man.xm, "新人员")
+        self.assertEqual(man.xl, "大学本科")
+        self.assertEqual(man.dwid, self.unit.dwid)
+        self.assertEqual(man.is_jc, "1")
+        self.assertTrue(PxbmPhoto.objects.filter(pk=man.id, zt=PxbmPhoto.ZT_PASSED).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_MAN_CREATE, object_id=man.id
+            ).exists()
+        )
+        # 同时存在的报名记录要跟着改
+        reg = PxbmRegistration.objects.create(
+            id=new_id(), u_id=man.id, xm="新人员", xb="男", sfzhm=man.sfzhm
+        )
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-edit"]),
+            {
+                "id": man.id,
+                "dwid": self.unit.dwid,
+                "xm": "改名人员",
+                "xb": "男",
+                "sfzhm": "330101198001010011",
+                "tel_move": "13900000009",
+                "xl_code": "02",
+                "xl_get_year": "2005",
+                "xl_zy": "工程管理",
+                "zc_code": "01",
+                "zc_get_year": "2015",
+                "zc_zy": "工民建",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        man.refresh_from_db()
+        self.assertEqual(man.xm, "改名人员")
+        self.assertEqual(man.tel_move, "13900000009")
+        reg.refresh_from_db()
+        self.assertEqual(reg.xm, "改名人员")
+        hist = ManBaseinfoEditHi.objects.get(u_id=man.id)
+        self.assertIn("xm:新人员", hist.old_nr)
+        audit = AuditLog.objects.filter(
+            action=AuditLog.ACTION_MAN_EDIT, object_id=man.id
+        ).first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.detail["改前"]["xm"], "新人员")
+        self.assertEqual(audit.detail["改后"]["xm"], "改名人员")
+        self.assertEqual(audit.ip, "127.0.0.1")
+        page = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-history"])
+        )
+        self.assertContains(page, "改名人员")
+        self.assertContains(page, "xm:新人员")
+
+    def test_person_add_invalid_sfzhm_readable(self):
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-add"]),
+            {
+                "dwm": self.unit.name,
+                "xm": "错号",
+                "xb": "男",
+                "sfzhm": "123",
+                "xl_code": "03",
+                "xl_get_year": "2000",
+                "xl_zy": "土木",
+                "zc_code": "02",
+                "zc_get_year": "2010",
+                "zc_zy": "结构",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "身份证号")
+        self.assertFalse(Man.objects.filter(xm="错号").exists())
+
+    def test_lock_unlock_and_del_km_with_history(self):
+        man = Man.objects.create(
+            dwid=self.unit.dwid,
+            xm="持证人员",
+            xb="男",
+            sfzhm="330101198001010022",
+            area_code="01",
+            is_jc="1",
+            is_have_pxz="1",
+        )
+        km1 = ManKm.objects.create(u_id=man.id, dwid=man.dwid, kmcode="01", is_lock="0")
+        km2 = ManKm.objects.create(u_id=man.id, dwid=man.dwid, kmcode="02", is_lock="0")
+        # 锁定
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-lock"]),
+            {"uid": man.id, "opType": "bat_lock", "v": "1", "ids": [km1.id, km2.id], "yy": "核查中"},
+        )
+        self.assertEqual(
+            resp.status_code, 302, f"{dict(resp.headers)} {resp.content!r}"
+        )
+        km1.refresh_from_db()
+        self.assertEqual(km1.is_lock, "1")
+        self.assertEqual(ManLockKmHi.objects.filter(u_id=man.id, ty="1").count(), 1)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_KM_LOCK, object_id=man.id
+            ).exists()
+        )
+        # 解锁
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-lock"]),
+            {"uid": man.id, "opType": "bat_lock", "v": "0", "ids": [km1.id], "yy": "核查通过"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        km1.refresh_from_db()
+        self.assertEqual(km1.is_lock, "0")
+        self.assertEqual(ManLockKmHi.objects.filter(u_id=man.id).count(), 2)
+        # 撤销：只打标记不物理删
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-unlock"]),
+            {"uid": man.id, "opType": "bat_del", "ids": [km2.id], "yy": "重复科目"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        km2.refresh_from_db()
+        self.assertEqual(km2.del_flag, "1")
+        self.assertTrue(ManKm.objects.filter(pk=km2.id).exists())
+        self.assertEqual(ManDelKmHi.objects.filter(u_id=man.id).count(), 1)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.ACTION_KM_DEL, object_id=man.id
+            ).exists()
+        )
+        # 非法参数给可读中文错误，不 500
+        bad = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-lock"]),
+            {"uid": man.id, "opType": "bat_lock", "v": "1"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertContains(bad, "请选择要锁定的科目", status_code=400)
+        bad2 = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-lock"]),
+            {"uid": man.id, "opType": "bat_lock", "v": "1", "ids": [km1.id], "yy": ""},
+        )
+        self.assertEqual(bad2.status_code, 400)
+        self.assertContains(bad2, "请输入锁定", status_code=400)
+        # 历史页面能查到
+        page = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "km-lock-history"])
+        )
+        self.assertContains(page, "持证人员")
+        page2 = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "km-del-history"])
+        )
+        self.assertContains(page2, "重复科目")
+
+    # ---- 会员单位 / 导出 ----
+    def test_member_add_export_filter_sync_valid_delete(self):
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-add"]),
+            {"name": "单位库测试检测有限公司", "post_code": "310000", "area_code": "01"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        m1 = DwMember.objects.get(name="单位库测试检测有限公司")
+        DwMember.objects.create(
+            name="另一家会员", post_code="315000", area_code="02", area_name="宁波"
+        )
+        # 导出跟随筛选：dw 过滤后表头 + 1 行
+        from openpyxl import load_workbook
+        from io import BytesIO
+
+        resp = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-export"]),
+            {"dw": "单位库测试"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        wb = load_workbook(BytesIO(resp.content))
+        ws = wb.active
+        self.assertEqual(
+            [ws.cell(1, i).value for i in range(1, 5)],
+            ["地区", "邮编", "会员单位", "添加时间"],
+        )
+        self.assertEqual(ws.max_row, 2)
+        self.assertEqual(ws.cell(2, 3).value, "单位库测试检测有限公司")
+        # 同步全部（POST）+ 生效全部（POST）
+        self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-sync-all"])
+        )
+        m1.refresh_from_db()
+        self.assertEqual((m1.n, m1.n2, m1.dwid), (1, 1, self.unit.dwid))
+        self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-valid-all"])
+        )
+        self.unit.refresh_from_db()
+        self.assertEqual(self.unit.is_member, "1")
+        # 删除会员：打标记不物理删，且清会员标记
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-delete-row"]),
+            {"id": m1.id},
+        )
+        self.assertEqual(resp.status_code, 302)
+        m1.refresh_from_db()
+        self.assertEqual(m1.del_flag, "1")
+        self.assertTrue(DwMember.objects.filter(pk=m1.id).exists())
+        self.unit.refresh_from_db()
+        self.assertEqual(self.unit.is_member, "0")
+
+    def test_del4_calc_and_mark_delete(self):
+        man = Man.objects.create(
+            dwid=self.unit.dwid,
+            xm="可删人员",
+            xb="女",
+            sfzhm="330101198001010033",
+            area_code="01",
+            is_jc="1",
+            is_have_pxz="0",
+        )
+        man2 = Man.objects.create(
+            dwid=self.unit.dwid,
+            xm="有证人员",
+            xb="男",
+            sfzhm="330101198001010044",
+            area_code="01",
+            is_jc="1",
+            is_have_pxz="1",
+            pxzxh=1,
+        )
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_del4ClassMan", "del4-calc"])
+        )
+        self.assertEqual(resp.status_code, 302)
+        man.refresh_from_db()
+        man2.refresh_from_db()
+        self.assertEqual(man.is_may_del, "1")
+        self.assertEqual(man2.is_may_del, "0")
+        resp = self.client.post(
+            reverse("enrollment:screen-action", args=["xhdwu_del4ClassMan", "del4-del"]),
+            {"uids": [man.id]},
+        )
+        self.assertEqual(resp.status_code, 302)
+        man.refresh_from_db()
+        self.assertEqual(man.del_flag, "1")
+        self.assertTrue(Man.objects.filter(pk=man.id).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(action=AuditLog.ACTION_DEL4_DEL, object_id=man.id).exists()
+        )
+
+    def test_pages_render_with_man_and_actions(self):
+        man = Man.objects.create(
+            dwid=self.unit.dwid,
+            xm="页面人员",
+            xb="女",
+            sfzhm="330101198501010028",
+            area_code="01",
+            is_jc="1",
+            is_have_pxz="1",
+            pxzxh=12,
+        )
+        for key in ("xhdwu_dwGl", "xhdwu_manGl", "xhdwu_memberDwGl", "xhdwu_del4ClassMan"):
+            resp = self.client.get(reverse("enrollment:screen", args=[key]))
+            self.assertEqual(resp.status_code, 200, key)
+            self.assertNotContains(resp, "后端未实现", msg_prefix=key)
+        page = self.client.get(reverse("enrollment:screen", args=["xhdwu_manGl"]))
+        self.assertContains(page, "页面人员")
+        self.assertContains(page, f"?id={man.id}")
+        for action in ("man-pxz", "man-hgz", "man-lock", "man-unlock"):
+            resp = self.client.get(
+                reverse("enrollment:screen-action", args=["xhdwu_manGl", action]),
+                {"id": man.id, "uid": man.id},
+            )
+            self.assertEqual(resp.status_code, 200, action)
+
+    # ---- 权限 / CSRF / 非法参数 ----
+    def test_other_roles_403_on_write_actions(self):
+        urls = [
+            ("xhdwu_dwGl", "dw-add"),
+            ("xhdwu_manGl", "man-add"),
+            ("xhdwu_memberDwGl", "member-add"),
+            ("xhdwu_del4ClassMan", "del4-calc"),
+        ]
+        for user in (self.unit_user, self.city):
+            self.client.force_login(user)
+            for key, action in urls:
+                resp = self.client.post(
+                    reverse("enrollment:screen-action", args=[key, action]), {}
+                )
+                self.assertEqual(resp.status_code, 403, (user.username, key, action))
+
+    def test_csrf_required_and_get_write_rejected(self):
+        from django.test import Client
+
+        c = Client(enforce_csrf_checks=True)
+        c.force_login(self.province)
+        resp = c.post(
+            reverse("enrollment:screen-action", args=["xhdwu_dwGl", "dw-add"]),
+            {"name": "无令牌单位", "area_code": "01"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertFalse(Unit.objects.filter(name="无令牌单位").exists())
+        # GET 直接打写动作（sync-all）不改变数据
+        resp = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_memberDwGl", "member-valid-all"])
+        )
+        self.assertIn(resp.status_code, (403, 405))
+
+    def test_invalid_ids_give_readable_errors_not_500(self):
+        for key, action in [
+            ("xhdwu_dwGl", "dw-edit"),
+            ("xhdwu_dwGl", "dw-license"),
+            ("xhdwu_manGl", "man-edit"),
+            ("xhdwu_manGl", "man-lock"),
+            ("xhdwu_memberDwGl", "member-edit"),
+        ]:
+            resp = self.client.get(
+                reverse("enrollment:screen-action", args=[key, action])
+            )
+            self.assertIn(resp.status_code, (400, 404), (key, action))
+            self.assertNotIn(b"Traceback", resp.content)
+        resp = self.client.get(
+            reverse("enrollment:screen-action", args=["xhdwu_manGl", "man-edit"]),
+            {"id": "not-exist"},
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertContains(resp, "人员不存在", status_code=404)

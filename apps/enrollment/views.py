@@ -247,7 +247,8 @@ def screen_page(request, key: str):
         raise Http404(f"没有这一栏：{key}")
     _screens_only(request)
     params = {f["name"]: (request.GET.get(f["name"]) or "").strip() for f in spec["query"]}
-    return render(request, "enrollment/screen.html", screens.build(spec, request, params))
+    template = spec.get("template") or "enrollment/screen.html"
+    return render(request, template, screens.build(spec, request, params))
 
 
 @login_required
@@ -259,6 +260,11 @@ def screen_action(request, key: str, action: str):
     _screens_only(request)
     if key == "xhsh_config" and action == "config-save":
         return unit_apply.config_save(request, key)
+    from . import unit_library
+
+    handled = unit_library.handle(request, key, action)
+    if handled is not None:
+        return handled
     return render(
         request,
         "enrollment/unsupported.html",

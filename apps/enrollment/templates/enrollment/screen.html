@@ -54,7 +54,14 @@
 {% if toolbar %}
 <div class="toolbar">
   {% for b in toolbar %}
-    {% if b.to %}<a href="{% url b.to %}">{{ b.text }}</a>{% else %}<a href="{% url 'enrollment:screen-action' spec.step b.action %}" title="后端未实现">{{ b.text }}</a>{% endif %}
+    {% if b.url %}<a href="{{ b.url }}">{{ b.text }}</a>
+    {% elif b.to %}<a href="{% url b.to %}">{{ b.text }}</a>
+    {% elif b.method == "post" %}
+    <form method="post" action="{% url 'enrollment:screen-action' spec.step b.action %}" style="display:inline;">
+      {% csrf_token %}
+      <button type="submit" class="button1">{{ b.text }}</button>
+    </form>
+    {% else %}<a href="{% url 'enrollment:screen-action' spec.step b.action %}"{% if b.placeholder %} title="后端未实现"{% endif %}>{{ b.text }}</a>{% endif %}
   {% endfor %}
 </div>
 {% endif %}
@@ -108,9 +115,14 @@
       {% if last_action %}
       <td>
         {% for a in row.actions %}
-          {% if a.url %}<a href="{{ a.url }}"{% if a.blank %} target="_blank"{% endif %}>{{ a.text }}</a>
+          {% if a.method == "post" %}
+          <form method="post" action="{{ a.url }}" style="display:inline;">
+            {% csrf_token %}
+            <button type="submit" class="link">{{ a.text }}</button>
+          </form>
+          {% elif a.url %}<a href="{{ a.url }}"{% if a.blank %} target="_blank"{% endif %}>{{ a.text }}</a>
           {% elif a.to %}<a href="{% url a.to %}">{{ a.text }}</a>
-          {% else %}<a href="{% url 'enrollment:screen-action' spec.step a.action %}" title="后端未实现">{{ a.text }}</a>{% endif %}
+          {% else %}<a href="{% url 'enrollment:screen-action' spec.step a.action %}"{% if a.placeholder %} title="后端未实现"{% endif %}>{{ a.text }}</a>{% endif %}
         {% endfor %}
       </td>
       {% endif %}

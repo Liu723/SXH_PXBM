@@ -294,6 +294,11 @@ class Man(models.Model):
     sh_result = models.CharField("审核结果", max_length=2, null=True, blank=True, default="0")
     not_sl_hgz = models.CharField("不发合格证", max_length=2, null=True, blank=True, default="0")
     change_n = models.IntegerField("变更次数", null=True, blank=True)
+    # 新系统补列：删除只打标记不物理删（与 pxbm.del_flag 同口径）
+    del_flag = models.CharField(
+        "删除标记（新系统补列）", max_length=1, null=True, blank=True, default="0"
+    )
+    del_at = models.DateTimeField("删除时间（新系统补列）", null=True, blank=True)
 
     class Meta:
         db_table = "man"
@@ -306,6 +311,128 @@ class Man(models.Model):
 
     def __str__(self) -> str:
         return f"{self.xm or ''} {self.sfzhm or ''}".strip()
+
+
+class ManKm(models.Model):
+    """`MAN_KM` 人员-科目关系（15 列 1:1 兼容，老库 54,026 行）。
+
+    老系统锁定/解锁/撤销科目都改这张表，并另写 `MAN_LOCK_KM_HI` / `MAN_DEL_KM_HI`。
+    新系统补 `del_flag` / `del_at`：撤销科目只打标记，不物理删（老系统是 delete）。
+    """
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    kmcode = models.CharField("科目代码", max_length=2, null=True, blank=True, default="")
+    km_from = models.CharField("科目来源", max_length=32, null=True, blank=True, default="")
+    sgz_bh = models.CharField("上岗证编号", max_length=32, null=True, blank=True, default="")
+    sgz_km_id = models.CharField("上岗证科目ID", max_length=36, null=True, blank=True, default="")
+    hgz_bh = models.CharField("合格证编号", max_length=32, null=True, blank=True, default="")
+    hgz_id = models.CharField("合格证ID", max_length=36, null=True, blank=True, default="")
+    addt = models.DateTimeField("生成时间", null=True, blank=True)
+    ty = models.CharField("类型", max_length=32, null=True, blank=True, default="pxz")
+    mid = models.CharField("mid", max_length=36, null=True, blank=True, default="")
+    xh = models.IntegerField("序号", null=True, blank=True)
+    cudwid = models.CharField("cudwid", max_length=36, null=True, blank=True, default="")
+    is_lock = models.CharField("是否锁定", max_length=1, null=True, blank=True, default="0")
+    del_flag = models.CharField(
+        "撤销标记（新系统补列）", max_length=1, null=True, blank=True, default="0"
+    )
+    del_at = models.DateTimeField("撤销时间（新系统补列）", null=True, blank=True)
+
+    class Meta:
+        db_table = "man_km"
+        verbose_name = "人员科目"
+        verbose_name_plural = "人员科目"
+        indexes = [
+            models.Index(fields=["u_id"], name="idx_mankm_uid"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.u_id} {self.kmcode}"
+
+
+class ManLockKmHi(models.Model):
+    """`MAN_LOCK_KM_HI` 人员科目锁定/解锁历史（列/宽度照 SGZ2 数据字典）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=36, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, null=True, blank=True, default="")
+    yy = models.CharField("原因", max_length=300, null=True, blank=True, default="")
+    kms = models.CharField("科目", max_length=300, null=True, blank=True, default="")
+    addt = models.DateTimeField("操作时间", null=True, blank=True)
+    ty = models.CharField("类型：0解锁 1锁定", max_length=1, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "man_lock_km_hi"
+        verbose_name = "人员科目锁定解锁历史"
+        verbose_name_plural = "人员科目锁定解锁历史"
+
+
+class ManDelKmHi(models.Model):
+    """`MAN_DEL_KM_HI` 人员科目撤销历史（列/宽度照 SGZ2 数据字典）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=36, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    dwm = models.CharField("单位名称", max_length=300, null=True, blank=True, default="")
+    yy = models.CharField("原因", max_length=300, null=True, blank=True, default="")
+    kms = models.CharField("科目", max_length=300, null=True, blank=True, default="")
+    addt = models.DateTimeField("撤销时间", null=True, blank=True)
+
+    class Meta:
+        db_table = "man_del_km_hi"
+        verbose_name = "人员科目撤销历史"
+        verbose_name_plural = "人员科目撤销历史"
+
+
+class ManBaseinfoEditHi(models.Model):
+    """`MAN_BASEINFO_EDIT_HI` 人员基本信息修改历史（列/宽度照 SGZ2 数据字典）。"""
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    u_id = models.CharField("人员ID", max_length=36, null=True, blank=True, default="")
+    xm = models.CharField("姓名", max_length=36, null=True, blank=True, default="")
+    xb = models.CharField("性别", max_length=32, null=True, blank=True, default="")
+    sfzhm = models.CharField("身份证号码", max_length=18, null=True, blank=True, default="")
+    addt = models.DateTimeField("修改时间", null=True, blank=True)
+    old_nr = models.CharField("修改前内容", max_length=1000, null=True, blank=True, default="")
+
+    class Meta:
+        db_table = "man_baseinfo_edit_hi"
+        verbose_name = "人员基本信息修改历史"
+        verbose_name_plural = "人员基本信息修改历史"
+
+
+class DwMember(models.Model):
+    """`DW_MEMBER` 会员单位（列/宽度照 SGZ2 数据字典，老库 362 行）。
+
+    新系统补 `del_flag` / `del_at`：删除此会员只打标记，不物理删。
+    """
+
+    id = models.CharField("主键", max_length=36, primary_key=True, default=new_id)
+    name = models.CharField("单位名称", max_length=300, null=True, blank=True, default="")
+    post_code = models.CharField("邮编", max_length=32, null=True, blank=True, default="")
+    area_code = models.CharField("地区代码", max_length=2, null=True, blank=True, default="")
+    area_name = models.CharField("地区名称", max_length=36, null=True, blank=True, default="")
+    dwid = models.CharField("单位ID", max_length=36, null=True, blank=True, default="")
+    xh = models.IntegerField("excel行号", null=True, blank=True)
+    n = models.IntegerField("用name查的数量", null=True, blank=True)
+    n2 = models.IntegerField("用name+area_code查的数量", null=True, blank=True)
+    addt = models.DateTimeField("添加时间", null=True, blank=True)
+    del_flag = models.CharField(
+        "删除标记（新系统补列）", max_length=1, null=True, blank=True, default="0"
+    )
+    del_at = models.DateTimeField("删除时间（新系统补列）", null=True, blank=True)
+
+    class Meta:
+        db_table = "dw_member"
+        verbose_name = "会员单位"
+        verbose_name_plural = "会员单位"
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +541,14 @@ class Unit(models.Model):
     area_name = models.CharField("地区名称", max_length=36, blank=True, default="")
     tax_no = models.CharField("统一社会信用代码", max_length=32, blank=True, default="")
     address = models.CharField("地址", max_length=300, blank=True, default="")
+    # 以下为「单位人员库」栏接后端时补的列（老 DW 表有、原 enroll_unit 未建）：
+    lxr = models.CharField("联系人", max_length=100, blank=True, default="")
+    tel = models.CharField("固定电话", max_length=50, blank=True, default="")
+    tel_move = models.CharField("移动电话", max_length=50, blank=True, default="")
+    email = models.CharField("E-mail", max_length=100, blank=True, default="")
+    post_code = models.CharField("邮编", max_length=32, blank=True, default="")
+    yyzz = models.BinaryField("营业执照影印件（新系统补列）", null=True, blank=True)
+    is_member = models.CharField("是否会员", max_length=1, blank=True, default="0")
     is_active = models.BooleanField("有效", default=True)
     source = models.CharField(
         "来源", max_length=8, choices=SOURCE_CHOICES, default=SOURCE_LEGACY
@@ -836,6 +971,20 @@ class AuditLog(models.Model):
     ACTION_EDU_TASK_RUN = "edu_task_run"
     ACTION_EDU_TASK_RETRY = "edu_task_retry"
     ACTION_LEGACY_IMPORT = "legacy_import"
+    ACTION_UNIT_CREATE = "unit_create"
+    ACTION_UNIT_EDIT = "unit_edit"
+    ACTION_MAN_CREATE = "man_create"
+    ACTION_MAN_EDIT = "man_edit"
+    ACTION_KM_LOCK = "km_lock"
+    ACTION_KM_UNLOCK = "km_unlock"
+    ACTION_KM_DEL = "km_del"
+    ACTION_MEMBER_ADD = "member_add"
+    ACTION_MEMBER_EDIT = "member_edit"
+    ACTION_MEMBER_DEL = "member_del"
+    ACTION_MEMBER_SYNC = "member_sync"
+    ACTION_MEMBER_VALID = "member_valid"
+    ACTION_DEL4_CALC = "del4_calc"
+    ACTION_DEL4_DEL = "del4_del"
     ACTION_CHOICES = [
         (ACTION_CREATE, "创建报名"),
         (ACTION_EDIT, "修改报名"),
@@ -882,6 +1031,20 @@ class AuditLog(models.Model):
         (ACTION_EDU_TASK_RUN, "一键批量换证"),
         (ACTION_EDU_TASK_RETRY, "换证失败重试"),
         (ACTION_LEGACY_IMPORT, "上一版培训证科目迁入"),
+        (ACTION_UNIT_CREATE, "添加单位"),
+        (ACTION_UNIT_EDIT, "修改单位"),
+        (ACTION_MAN_CREATE, "添加人员"),
+        (ACTION_MAN_EDIT, "修改人员"),
+        (ACTION_KM_LOCK, "锁定人员科目"),
+        (ACTION_KM_UNLOCK, "解锁人员科目"),
+        (ACTION_KM_DEL, "撤销人员科目"),
+        (ACTION_MEMBER_ADD, "添加会员单位"),
+        (ACTION_MEMBER_EDIT, "修改会员单位"),
+        (ACTION_MEMBER_DEL, "删除会员单位"),
+        (ACTION_MEMBER_SYNC, "同步会员单位"),
+        (ACTION_MEMBER_VALID, "生效会员单位"),
+        (ACTION_DEL4_CALC, "计算可删除四类人"),
+        (ACTION_DEL4_DEL, "删除四类人"),
     ]
 
     OBJECT_APPLICATION = "application"
@@ -901,6 +1064,9 @@ class AuditLog(models.Model):
     OBJECT_UNIT_REGISTER = "unit_register"
     OBJECT_UNIT_ACCOUNT = "unit_account"
     OBJECT_PERSON_CHANGE = "person_change"
+    OBJECT_UNIT = "unit"
+    OBJECT_MAN = "man"
+    OBJECT_DW_MEMBER = "dw_member"
     OBJECT_CHOICES = [
         (OBJECT_APPLICATION, "报名单"),
         (OBJECT_MATERIAL, "材料"),
@@ -919,6 +1085,9 @@ class AuditLog(models.Model):
         (OBJECT_UNIT_REGISTER, "单位注册/完善申请"),
         (OBJECT_UNIT_ACCOUNT, "单位账号"),
         (OBJECT_PERSON_CHANGE, "人员修改删除申请"),
+        (OBJECT_UNIT, "单位主数据"),
+        (OBJECT_MAN, "人员库"),
+        (OBJECT_DW_MEMBER, "会员单位"),
     ]
 
     id = models.BigAutoField(primary_key=True)

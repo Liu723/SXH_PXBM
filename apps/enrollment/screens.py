@@ -17,14 +17,19 @@ from __future__ import annotations
 
 import math
 
-from django.db.models import Count
+from urllib.parse import urlencode
+
+from django.db.models import Count, Exists, OuterRef, Q
 from django.urls import reverse
 from django.utils.html import escape as esc
 
 from . import unit_apply
 from .models import (
     CertificateChange,
+    DwMember,
     DwSubmit2,
+    Man,
+    ManBaseinfoEditHi,
     ManEditSq,
     ManEditSqField,
     PxbmBatch,
@@ -57,8 +62,32 @@ def _q(label: str, name: str, options=None, kind: str = "select", width: str = "
     return {"label": label, "name": name, "options": options or [], "kind": kind, "width": width}
 
 
-def _act(text: str, action: str = "", placeholder: bool = True) -> dict:
-    return {"text": text, "action": action or text, "placeholder": placeholder}
+def _act(
+    text: str,
+    action: str = "",
+    placeholder: bool = True,
+    *,
+    url: str = "",
+    method: str = "get",
+) -> dict:
+    return {
+        "text": text,
+        "action": action or text,
+        "placeholder": placeholder,
+        "url": url,
+        "method": method,
+    }
+
+
+def _action_url(key: str, action: str, **params) -> str:
+    url = reverse("enrollment:screen-action", args=[key, action])
+    if params:
+        url += "?" + urlencode({k: v for k, v in params.items() if v not in (None, "")})
+    return url
+
+
+def _real_link(key: str, action: str, text: str, **params) -> str:
+    return f'<a href="{_action_url(key, action, **params)}">{text}</a>'
 
 
 def _fmt(value) -> str:
@@ -515,60 +544,306 @@ def _data_dw_gl(request, params):
     qs = Unit.objects.filter(is_active=True).order_by("area_code", "name")
     if params.get("area"):
         qs = qs.filter(area_code=params["area"])
+    if params.get("member"):
+        qs = qs.filter(is_member=params["member"])
+    man_base = Man.objects.exclude(del_flag="1")
+    if params.get("has_sgz") == "1":
+        qs = qs.filter(
+            Exists(
+                man_base.exclude(Q(sgz_bh__isnull=True) | Q(sgz_bh="")).filter(
+                    dwid=OuterRef("dwid")
+                )
+            )
+        )
+    elif params.get("has_sgz") == "0":
+        qs = qs.exclude(
+            Exists(
+                man_base.exclude(Q(sgz_bh__isnull=True) | Q(sgz_bh="")).filter(
+                    dwid=OuterRef("dwid")
+                )
+            )
+        )
+    if params.get("has_pxz") == "1":
+        qs = qs.filter(
+            Exists(
+                man_base.filter(
+                    is_jc="1", is_have_pxz="1", dwid=OuterRef("dwid")
+                )
+            )
+        )
+    elif params.get("has_pxz") == "0":
+        qs = qs.exclude(
+            Exists(
+                man_base.filter(
+                    is_jc="1", is_have_pxz="1", dwid=OuterRef("dwid")
+                )
+            )
+        )
     if params.get("dw"):
         qs = qs.filter(name__icontains=params["dw"])
     units, pg = _slice(request, qs)
+    dwids = [u.dwid for u in units]
+    c_all = dict(
+        man_base.filter(dwid__in=dwids, is_jc="1")
+        .values_list("dwid")
+        .annotate(n=Count("id"))
+        .values_list("dwid", "n")
+    )
+    c_sgz = dict(
+        man_base.filter(dwid__in=dwids)
+        .exclude(Q(sgz_bh__isnull=True) | Q(sgz_bh=""))
+        .values_list("dwid")
+        .annotate(n=Count("id"))
+        .values_list("dwid", "n")
+    )
+    c_pxz = dict(
+        man_base.filter(dwid__in=dwids, is_jc="1", is_have_pxz="1")
+        .values_list("dwid")
+        .annotate(n=Count("id"))
+        .values_list("dwid", "n")
+    )
     rows = []
     for u in units:
-        n = PxbmRegistration.objects.filter(dwid=u.dwid).count()
+        n_all = c_all.get(u.dwid, 0)
+        n_sgz = c_sgz.get(u.dwid, 0)
+        n_pxz = c_pxz.get(u.dwid, 0)
+        member_tag = (
+            '<span style="color:red;">(会员)</span>' if u.is_member == "1" else ""
+        )
+        license_cell = _real_link("xhdwu_dwGl", "dw-license", "查看", id=u.dwid)
+        # 老页面按 have_yyzz 决定显示「查看」还是「(无营业执照)」；
+        # 老库影像是否在外置 blob 里，这里统一给「查看」，
+        # 查不到时动作页返回可读的「该单位没有上传营业执照」。
         rows.append(
             {
                 "cells": [
                     esc(u.area_name or u.area_code or ""),
-                    f"{esc(u.name)}<br><span class=\"muted\">{esc(u.address)}</span>",
-                    "—<br>—",
-                    f"{_link('xhdwu_dwGl', 'dw-license', '查看')}<br>{esc(u.tax_no)}<br>",
-                    "<br><br>",
-                    f"{_link('xhdwu_dwGl', 'dw-members', f'查看({n})')}<br>"
-                    f"{_link('xhdwu_dwGl', 'dw-sgz', '查看(0)')}<br>"
-                    f"{_link('xhdwu_dwGl', 'dw-pxz', '查看(0)')}",
+                    f"{esc(u.name)}{member_tag}<br><span class=\"muted\">{esc(u.address)}</span>",
+                    f"{'YES' if n_sgz else 'NO'}<br>{'YES' if n_pxz else 'NO'}",
+                    f"{license_cell}<br>{esc(u.tax_no)}<br>{esc(u.post_code)}",
+                    f"{esc(u.lxr)}<br>{esc(u.tel)}<br>{esc(u.tel_move)}",
+                    f"{_real_link('xhdwu_dwGl', 'dw-members', f'查看( {n_all} )', id=u.dwid)}<br>"
+                    f"{_real_link('xhdwu_dwGl', 'dw-sgz', f'查看( {n_sgz} )', id=u.dwid)}<br>"
+                    f"{_real_link('xhdwu_dwGl', 'dw-pxz', f'查看( {n_pxz} )', id=u.dwid)}",
                 ],
-                "actions": [_act("修改", "dw-edit"), _act("添加人员", "dw-add-man")],
+                "actions": [
+                    _act(
+                        "修改",
+                        "dw-edit",
+                        False,
+                        url=_action_url("xhdwu_dwGl", "dw-edit", id=u.dwid),
+                    ),
+                    _act(
+                        "添加人员",
+                        "dw-add-man",
+                        False,
+                        url=_action_url("xhdwu_dwGl", "dw-add-man", dwid=u.dwid),
+                    ),
+                ],
             }
         )
     return rows, pg
 
 
 def _data_man_gl(request, params):
-    qs = PxbmRegistration.objects.all().order_by("-addt")
+    qs = Man.objects.exclude(del_flag="1").filter(is_jc="1").order_by("-addt", "id")
+    if params.get("has_pxz") in ("0", "1"):
+        qs = qs.filter(is_have_pxz=params["has_pxz"])
+    if params.get("has_sgz") == "1":
+        qs = qs.exclude(Q(sgz_bh__isnull=True) | Q(sgz_bh=""))
+    elif params.get("has_sgz") == "0":
+        qs = qs.filter(Q(sgz_bh__isnull=True) | Q(sgz_bh=""))
     if params.get("dw"):
-        qs = qs.filter(dwm__icontains=params["dw"])
+        unit_ids = list(
+            Unit.objects.filter(name__icontains=params["dw"]).values_list(
+                "dwid", flat=True
+            )
+        )
+        qs = qs.filter(dwid__in=unit_ids)
     if params.get("xm"):
         qs = qs.filter(xm__icontains=params["xm"])
     if params.get("sfzhm"):
         qs = qs.filter(sfzhm__icontains=params["sfzhm"])
     people, pg = _slice(request, qs)
-    rows = [
-        {
-            "cells": [
-                f"{esc(p.dwm)}<br>{esc(p.area_name or p.area_code or '')}",
-                f"&lt;{esc(p.xm)}&gt;（{esc(p.xb or '')}）<br>{esc(p.sfzhm)}<br>"
-                f"<span class=\"muted\">报名：{_fmt(p.addt)}</span>",
-                f"{esc(p.xl)}<br>{esc(p.zy)}",
-                f"{esc(p.zc)}<br>",
-                esc(p.sgz_bh or ""),
-                esc(p.pxzzh or ""),
-            ],
-            "actions": [
-                _act("修改", "man-edit"),
-                _act("显示培训证", "man-pxz"),
-                _act("显示合格证", "man-hgz"),
-                _act("锁定科目", "man-lock"),
-                _act("撤销科目", "man-unlock"),
-            ],
-        }
-        for p in people
-    ]
+    dwids = {p.dwid for p in people if p.dwid}
+    unit_map = {
+        u.dwid: u for u in Unit.objects.filter(dwid__in=dwids)
+    }
+    rows = []
+    for p in people:
+        unit = unit_map.get(p.dwid)
+        dwm = unit.name if unit else ""
+        area_name = (unit.area_name if unit else "") or p.area_code or ""
+        pxzzh = f"浙质检{int(p.pxzxh):06d}" if p.pxzxh else ""
+        cert_cell = ""
+        if p.is_have_pxz == "1":
+            cert_cell = (
+                f"证号：{esc(pxzzh)}<br>"
+                f"发证：{_fmt(p.px_fzrq)}<br>换证：{_fmt(p.px_hzrq)}"
+            )
+        actions = [
+            _act(
+                "修改",
+                "man-edit",
+                False,
+                url=_action_url("xhdwu_manGl", "man-edit", id=p.id, dwid=p.dwid),
+            )
+        ]
+        if p.is_have_pxz == "1":
+            actions += [
+                _act(
+                    "显示培训证",
+                    "man-pxz",
+                    False,
+                    url=_action_url("xhdwu_manGl", "man-pxz", id=p.id),
+                ),
+                _act(
+                    "显示合格证",
+                    "man-hgz",
+                    False,
+                    url=_action_url("xhdwu_manGl", "man-hgz", id=p.id),
+                ),
+                _act(
+                    "锁定科目",
+                    "man-lock",
+                    False,
+                    url=_action_url("xhdwu_manGl", "man-lock", uid=p.id),
+                ),
+                _act(
+                    "撤销科目",
+                    "man-unlock",
+                    False,
+                    url=_action_url("xhdwu_manGl", "man-unlock", uid=p.id),
+                ),
+            ]
+        rows.append(
+            {
+                "cells": [
+                    f"{esc(area_name)}<br>{esc(dwm)}",
+                    _real_link(
+                        'xhdwu_manGl',
+                        'man-detail',
+                        f"&lt;{esc(p.xm or '')}&gt;",
+                        id=p.id,
+                    )
+                    + f"（{esc(p.xb or '')}）<br>{esc(p.sfzhm or '')}<br>"
+                    f"{esc(p.tel_move or '')}<br>"
+                    f"<span class=\"muted\">生日：{p.csrq.strftime('%Y-%m-%d') if p.csrq else ''}</span>",
+                    f"{esc(p.xl or '')} {esc(p.xl_get_year or '')}<br>{esc(p.xl_zy or '')}",
+                    f"{esc(p.zc or '')} {esc(p.zc_get_year or '')}<br>{esc(p.zc_zy or '')}",
+                    esc(p.sgz_bh or ""),
+                    cert_cell,
+                ],
+                "actions": actions,
+            }
+        )
+    return rows, pg
+
+
+def _data_member_dw_gl(request, params):
+    qs = DwMember.objects.exclude(del_flag="1")
+    if params.get("area"):
+        qs = qs.filter(area_code=params["area"])
+    if params.get("m1") == "1":
+        qs = qs.filter(n=1)
+    elif params.get("m1") == "0":
+        qs = qs.exclude(n=1)
+    if params.get("m2") == "1":
+        qs = qs.filter(n2=1)
+    elif params.get("m2") == "0":
+        qs = qs.exclude(n2=1)
+    if params.get("dw"):
+        qs = qs.filter(name__icontains=params["dw"])
+    qs = qs.order_by("area_code", "id")
+    members, pg = _slice(request, qs)
+    rows = []
+    for m in members:
+        dwid = m.dwid or ""
+        view_cell = (
+            f'<a href="{_action_url("xhdwu_dwGl", "dw-view", id=dwid)}">查看</a>'
+            if dwid
+            else ""
+        )
+        rows.append(
+            {
+                "cells": [
+                    esc(m.area_name or m.area_code or ""),
+                    esc(m.post_code or ""),
+                    esc(m.name or ""),
+                    esc("" if m.n is None else m.n),
+                    esc("" if m.n2 is None else m.n2),
+                    view_cell,
+                    _fmt(m.addt),
+                ],
+                "actions": [
+                    _act(
+                        "同步",
+                        "member-sync-row",
+                        False,
+                        url=_action_url("xhdwu_memberDwGl", "member-sync-row", id=m.id),
+                        method="post",
+                    ),
+                    _act(
+                        "生效",
+                        "member-valid-row",
+                        False,
+                        url=_action_url("xhdwu_memberDwGl", "member-valid-row", id=m.id),
+                        method="post",
+                    ),
+                    _act(
+                        "修改",
+                        "member-edit",
+                        False,
+                        url=_action_url("xhdwu_memberDwGl", "member-edit", id=m.id),
+                    ),
+                    _act(
+                        "删除此会员",
+                        "member-delete-row",
+                        False,
+                        url=_action_url("xhdwu_memberDwGl", "member-delete-row", id=m.id),
+                        method="post",
+                    ),
+                ],
+            }
+        )
+    return rows, pg
+
+
+def _data_del4(request, params):
+    qs = Man.objects.filter(is_jc="1", is_may_del="1").exclude(del_flag="1")
+    if params.get("area"):
+        qs = qs.filter(area_code=params["area"])
+    if params.get("xm"):
+        qs = qs.filter(xm__icontains=params["xm"])
+    if params.get("sfzhm"):
+        qs = qs.filter(sfzhm__icontains=params["sfzhm"])
+    if params.get("dw"):
+        unit_ids = list(
+            Unit.objects.filter(name__icontains=params["dw"]).values_list(
+                "dwid", flat=True
+            )
+        )
+        qs = qs.filter(dwid__in=unit_ids)
+    qs = qs.order_by("area_code", "xm", "id")
+    people, pg = _slice(request, qs)
+    dwids = {p.dwid for p in people if p.dwid}
+    unit_map = {u.dwid: u for u in Unit.objects.filter(dwid__in=dwids)}
+    rows = []
+    for p in people:
+        unit = unit_map.get(p.dwid)
+        rows.append(
+            {
+                "cells": [
+                    esc((unit.area_name if unit else "") or p.area_code or ""),
+                    esc(unit.name if unit else ""),
+                    esc(p.xm or ""),
+                    f'<input type="checkbox" name="uids" value="{esc(p.id)}">',
+                    esc(p.xb or ""),
+                    esc(p.sfzhm or ""),
+                ],
+                "actions": [],
+            }
+        )
     return rows, pg
 
 
@@ -829,7 +1104,7 @@ SPECS.update(
                 _q("是否有培训证", "has_pxz", [("", "全部单位")]),
                 _q("单位：", "dw", kind="text", width="w-180"),
             ],
-            "toolbar": [_act("添加单位", "dw-add")],
+            "toolbar": [_act("添加单位", "dw-add", False)],
             "columns": [
                 "地区",
                 "单位<br>地址",
@@ -857,10 +1132,10 @@ SPECS.update(
                 _q("身份证号码", "sfzhm", kind="text", width="w-150"),
             ],
             "toolbar": [
-                _act("添加人员", "man-add"),
-                _act("人员修改历史", "man-history"),
-                _act("科目锁定(解锁)历史", "km-lock-history"),
-                _act("科目撤销历史", "km-del-history"),
+                _act("添加人员", "man-add", False),
+                _act("人员修改历史", "man-history", False),
+                _act("科目锁定(解锁)历史", "km-lock-history", False),
+                _act("科目撤销历史", "km-del-history", False),
             ],
             "columns": [
                 "单位、地区",
@@ -883,15 +1158,23 @@ SPECS.update(
             "kind": "list",
             "query": [
                 _q("地区", "area", AREA_TOKEN),
-                _q("是否匹配单位名称", "m1", [("", "全部")]),
-                _q("是否匹配单位及地区", "m2", [("", "全部")]),
+                _q(
+                    "是否匹配单位名称",
+                    "m1",
+                    [("", "全部"), ("1", "匹配"), ("0", "不匹配")],
+                ),
+                _q(
+                    "是否匹配单位及地区",
+                    "m2",
+                    [("", "全部"), ("1", "匹配"), ("0", "不匹配")],
+                ),
                 _q("单位", "dw", kind="text", width="w-150"),
             ],
             "toolbar": [
-                _act("导出", "member-export"),
-                _act("同步全部", "member-sync-all"),
-                _act("生效全部", "member-valid-all"),
-                _act("添加会员", "member-add"),
+                _act("导出", "member-export", False),
+                _act("同步全部", "member-sync-all", False, method="post"),
+                _act("生效全部", "member-valid-all", False, method="post"),
+                _act("添加会员", "member-add", False),
             ],
             "columns": [
                 "地区",
@@ -904,7 +1187,7 @@ SPECS.update(
                 "操作",
             ],
             "notes": [],
-            "data": None,
+            "data": _data_member_dw_gl,
         },
         "xhdwu_del4ClassMan": {
             "step": "xhdwu_del4ClassMan",
@@ -919,11 +1202,15 @@ SPECS.update(
                 _q("身份证号码：", "sfzhm", kind="text", width="w-150"),
                 _q("单位：", "dw", kind="text", width="w-150"),
             ],
-            "toolbar": [_act("计算全部删除的人", "del4-calc"), _act("删除", "del4-del")],
+            "toolbar": [
+                _act("计算全部删除的人", "del4-calc", False, method="post"),
+                _act("删除", "del4-del", False, method="post"),
+            ],
             "columns": ["地区", "机构名称", "姓名", "请选择<br>全选 全不选", "性别", "身份证号码"],
             "notes": [],
-            "data": None,
+            "data": _data_del4,
             "last_action": False,
+            "template": "enrollment/unit_del4.html",
         },
         "xhch_changeGl": {
             "step": "xhch_changeGl",

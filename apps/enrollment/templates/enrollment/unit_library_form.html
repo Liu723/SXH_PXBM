@@ -1,0 +1,41 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1 class="title">{{ title }}</h1>
+<form method="post" action="{{ action_url }}" enctype="{{ enctype }}">
+  {% csrf_token %}
+  {% for name, value in hidden.items %}
+  <input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
+  <div class="formtable">
+    <table>
+      {% for f in fields %}
+      <tr>
+        <th style="width:200px;">{{ f.label }}</th>
+        <td>
+          {% if f.type == "static" %}
+            {{ f.value }}
+          {% elif f.type == "select" %}
+            <select name="{{ f.name }}" style="width:280px;" {% if f.required %}required{% endif %}>
+              {% for value, label in f.options %}
+              <option value="{{ value }}"{% if value == f.value %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          {% elif f.type == "file" %}
+            <input type="file" name="{{ f.name }}">
+            {% if current_yyzz %}<span class="muted">（已有营业执照，可不上传）</span>{% endif %}
+          {% else %}
+            <input type="text" name="{{ f.name }}" value="{{ f.value }}" style="width:280px;" {% if f.readonly %}readonly{% endif %} {% if f.required %}required{% endif %}>
+          {% endif %}
+          {% if f.hint %}<div class="muted">{{ f.hint }}</div>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <div class="btnbox" style="padding:12px 0;">
+    <button type="submit" class="btn tj">{{ submit_text }}</button>
+    &nbsp;<a class="button3" href="{{ back_url }}">返回</a>
+  </div>
+</form>
+{% endblock %}

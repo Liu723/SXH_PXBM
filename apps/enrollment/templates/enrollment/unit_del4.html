@@ -1,0 +1,46 @@
+{% extends "enrollment/base.html" %}
+{% block title %}{{ spec.title }}{% endblock %}
+{% block content %}
+<h1 class="title">{{ spec.title }}</h1>
+<form name="f" method="get" action="{{ request.path }}">
+  <div class="searchbox">
+    {% for f in query %}
+    {{ f.label }}
+    {% if f.kind == "select" %}
+    <select class="text1 {{ f.width }}" name="{{ f.name }}">
+      {% for op in f.options %}
+      <option value="{{ op.value }}"{% if op.selected %} selected{% endif %}>{{ op.label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input class="text1 {{ f.width }}" type="text" name="{{ f.name }}" value="{{ f.value }}">
+    {% endif %}
+    &nbsp;
+    {% endfor %}
+    <input class="button1" type="submit" value="查询">
+  </div>
+</form>
+
+<form method="post" action="{% url 'enrollment:screen-action' spec.step 'del4-del' %}">
+  {% csrf_token %}
+  <div class="toolbar">
+    <button type="submit" class="button1" formaction="{% url 'enrollment:screen-action' spec.step 'del4-calc' %}">计算全部删除的人</button>
+    <button type="submit" class="button1">删除</button>
+  </div>
+  <div class="listtable">
+    <table>
+      <tr>
+        {% for head in spec.columns %}<th>{{ head|safe }}</th>{% endfor %}
+      </tr>
+      {% for row in rows %}
+      <tr>
+        {% for cell in row.cells %}<td>{{ cell|safe }}</td>{% endfor %}
+      </tr>
+      {% empty %}
+      <tr><td colspan="{{ colspan }}" class="empty-inline">没有查到数据</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</form>
+{% include "enrollment/_pager.html" %}
+{% endblock %}
