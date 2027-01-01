@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import mimetypes
 from pathlib import Path
+from urllib.parse import quote
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count, Q
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -260,6 +262,15 @@ def screen_action(request, key: str, action: str):
     _screens_only(request)
     if key == "xhsh_config" and action == "config-save":
         return unit_apply.config_save(request, key)
+    if key == "xhpx_pxbmExport" and action == "export-new":
+        # 老页面「下载(新)」＝预填表导出，落到新的导出页（带批次参数）
+        query = "&".join(
+            f"{name}={value}"
+            for name, value in (("yyyy", request.GET.get("yyyy")), ("djc", request.GET.get("djc")))
+            if value
+        )
+        target = reverse("enrollment:export-registration")
+        return redirect(f"{target}?{query}" if query else target)
     from . import unit_library
 
     handled = unit_library.handle(request, key, action)
@@ -298,6 +309,115 @@ def todo_page(request, step: str):
             "flag_note": menus.FLAG_NOTES.get(item["flag"], ""),
         },
     )
+
+
+@login_required
+def export_registration(request):
+    """报名数据导出（E1）：老系统批次列表页 + 预填 xlsx。
+
+    规格见 `docs/page_rebuild_matrix.md` §4.2 E1：导出的是**预填空表格**，
+    供「导入培训结果」回填，不是报表；省协会看全部、地市按从业地区、机构按本单位。
+    """
+    from . import exports as export_service
+
+    if services.role_for(request.user) == "anonymous":
+        raise PermissionDenied("未登录不能导出报名数据")
+
+    source = request.POST if request.method == "POST" else request.GET
+    yyyy = (source.get("yyyy") or "").strip()
+    djc = (source.get("djc") or "").strip()
+    t1 = _parse_time_bound(source.get("t1"))
+    t2 = _parse_time_bound(source.get("t2"))
+    areas = [code.strip() for code in source.getlist("areas") if code.strip()]
+    subjects = [code.strip() for code in source.getlist("subjects") if code.strip()]
+    flags = [key for key in source.getlist("flags") if key in export_service.OPTIONAL_COLUMNS]
+    sheet_dim = source.get("sheet_dim") or export_service.SHEET_AREA
+    if sheet_dim not in export_service.SHEET_DIMS:
+        sheet_dim = export_service.SHEET_AREA
+
+    queryset = export_service.apply_filters(
+        export_service.scoped_queryset(request.user),
+        yyyy=yyyy,
+        djc=djc,
+        areas=areas,
+        subjects=subjects,
+        t1=t1,
+        t2=t2,
+    )
+
+    if request.method == "POST":
+        row_count = queryset.count()
+        buffer = export_service.build_workbook(queryset, sheet_dim=sheet_dim, flags=flags)
+        export_service.audit_export(
+            actor=request.user,
+            batch=f"{yyyy or '全部'}-{djc or '全部'}",
+            row_count=row_count,
+            areas=areas,
+            subjects=subjects,
+            flags=flags,
+            sheet_dim=sheet_dim,
+            ip=_ip(request),
+        )
+        filename = f"报名数据_{yyyy or '全部'}_{djc or '全部'}_{timezone.localtime():%Y%m%d%H%M}.xlsx"
+        response = StreamingHttpResponse(
+            export_service.chunks(buffer),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
+        return response
+
+    role = services.role_for(request.user)
+    return render(
+        request,
+        "enrollment/export_registration.html",
+        {
+            "rows": export_service.batch_rows(request.user),
+            "options": export_service.filter_options(request.user),
+            "optional_columns": export_service.OPTIONAL_COLUMNS,
+            "sheet_dims": export_service.SHEET_DIMS,
+            "yyyy": yyyy,
+            "djc": djc,
+            "t1": (t1.date() if t1 else ""),
+            "t2": (t2.date() if t2 else ""),
+            "areas": areas,
+            "subjects": subjects,
+            "flags": flags,
+            "sheet_dim": sheet_dim,
+            "total": queryset.count(),
+            "role": role,
+            "scope_note": {
+                "province": "省协会：全省报名数据",
+                "city": "地市协会：仅本地区（按从业机构地区收敛）",
+                "unit": "机构：仅本单位报名数据",
+            }.get(role, ""),
+        },
+    )
+
+
+def _parse_time_bound(value):
+    """导出弹窗的时段边界：只填一端也允许，解析不了就当没填。
+
+    与列表页里的 `_parse_date`（只到日）区分开：这里要参与 `addt__gte/__lte` 比较，
+    必须返回带时区的 datetime，否则 SQLite 下会按字符串前缀比较出错。
+    """
+    from datetime import datetime
+
+    from django.utils.dateparse import parse_datetime
+
+    value = (value or "").strip()
+    if not value:
+        return None
+    parsed = parse_datetime(value)
+    if parsed is not None:
+        # parse_datetime 对「只有日期」的输入会返回 naive datetime，必须补时区
+        return parsed if timezone.is_aware(parsed) else timezone.make_aware(parsed)
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M"):
+        try:
+            naive = datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+        return timezone.make_aware(naive)
+    return None
 
 
 @login_required

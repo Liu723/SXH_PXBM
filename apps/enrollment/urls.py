@@ -82,6 +82,8 @@ urlpatterns = [
     path("edu/<str:pk>/enroll/", views.edu_enroll, name="edu-enroll"),
     path("edu/<str:pk>/result/", views.edu_result, name="edu-result"),
     path("edu/<str:pk>/run/", views.edu_run, name="edu-run"),
+    # 报名数据导出（E1：预填 xlsx，省协会/地市/机构三端按角色收敛）
+    path("exports/registration/", views.export_registration, name="export-registration"),
     # 机构侧
     path("", views.my_applications, name="my-list"),
     path("new/", views.application_create, name="create"),

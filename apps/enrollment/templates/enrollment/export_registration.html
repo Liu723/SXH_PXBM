@@ -1,0 +1,137 @@
+{% extends "enrollment/base.html" %}
+{% block title %}报名数据导出{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="page-head">
+    <div>
+      <h2>导出培训报名数据</h2>
+      <p class="page-sub">{{ scope_note }}；导出的是<strong>预填表格</strong>（供「导入培训结果」回填），不是正式报表。</p>
+    </div>
+  </div>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>年度.次</th>
+        <th>创建时间<br>备注</th>
+        <th>报名时段<br>报名状态</th>
+        <th>本次允许的科目</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.batch.yyyy }}.{{ row.batch.djc }}</td>
+        <td>
+          {% if row.batch.addt %}{{ row.batch.addt|date:"Y-m-d H:i" }}{% else %}—{% endif %}<br>
+          <span class="muted">{{ row.batch.bz|default:"—" }}</span>
+        </td>
+        <td>
+          {% if row.batch.t1 %}{{ row.batch.t1|date:"Y-m-d" }}{% else %}—{% endif %}
+          ~
+          {% if row.batch.t2 %}{{ row.batch.t2|date:"Y-m-d" }}{% else %}—{% endif %}<br>
+          <span class="muted">本次报名 {{ row.count }} 人</span>
+        </td>
+        <td>{{ row.subjects|default:"—" }}</td>
+        <td><a class="btn btn-ghost" href="?yyyy={{ row.batch.yyyy }}&amp;djc={{ row.batch.djc }}#export">下载(新)</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5" class="muted">还没有培训批次（pxbm_yyyy 为空）</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card" id="export">
+  <h2>导出预填表</h2>
+  <p class="page-sub">批次可留空（导出全部）；地区/科目不勾＝全部；时段只填一端也可以。</p>
+  <form method="post" action="{% url 'enrollment:export-registration' %}">
+    {% csrf_token %}
+    <div class="grid2">
+      <div class="field">
+        <label for="exp-yyyy">年度</label>
+        <select id="exp-yyyy" name="yyyy">
+          <option value="">全部</option>
+          {% for row in rows %}
+          <option value="{{ row.batch.yyyy }}" {% if row.batch.yyyy == yyyy %}selected{% endif %}>{{ row.batch.yyyy }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="exp-djc">第几次</label>
+        <select id="exp-djc" name="djc">
+          <option value="">全部</option>
+          {% for row in rows %}
+          <option value="{{ row.batch.djc }}" {% if row.batch.djc == djc %}selected{% endif %}>{{ row.batch.djc }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="exp-t1">报名时间（起）</label>
+        <input id="exp-t1" type="date" name="t1" value="{{ t1 }}">
+      </div>
+      <div class="field">
+        <label for="exp-t2">报名时间（止）</label>
+        <input id="exp-t2" type="date" name="t2" value="{{ t2 }}">
+      </div>
+    </div>
+
+    <div class="field">
+      <label>地区（不勾＝全部，可多选）</label>
+      <div style="display:flex;flex-wrap:wrap;gap:10px 18px;max-height:160px;overflow:auto">
+        {% for area in options.areas %}
+        <label style="font-weight:400">
+          <input type="checkbox" name="areas" value="{{ area.code }}" {% if area.code in areas %}checked{% endif %}>
+          {{ area.name }}（{{ area.count }}）
+        </label>
+        {% empty %}
+        <span class="muted">可见范围内没有地区数据</span>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="field">
+      <label>科目（不勾＝全部，可多选）</label>
+      <div style="display:flex;flex-wrap:wrap;gap:10px 18px;max-height:160px;overflow:auto">
+        {% for subject in options.subjects %}
+        <label style="font-weight:400">
+          <input type="checkbox" name="subjects" value="{{ subject.code }}" {% if subject.code in subjects %}checked{% endif %}>
+          {{ subject.name }}（{{ subject.count }}）
+        </label>
+        {% empty %}
+        <span class="muted">可见范围内没有科目数据</span>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="field">
+      <label>导入内容（勾选的列才出现在表格右侧）</label>
+      <div style="display:flex;flex-wrap:wrap;gap:10px 18px">
+        {% for key, column in optional_columns.items %}
+        <label style="font-weight:400">
+          <input type="checkbox" name="flags" value="{{ key }}" {% if key in flags %}checked{% endif %}>
+          {{ column.0 }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="field">
+      <label>sheet 维度</label>
+      <div style="display:flex;gap:18px">
+        {% for key, label in sheet_dims.items %}
+        <label style="font-weight:400">
+          <input type="radio" name="sheet_dim" value="{{ key }}" {% if key == sheet_dim %}checked{% endif %}>
+          {{ label }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <button class="btn btn-primary" type="submit">导出 xlsx</button>
+      <span class="muted">当前筛选命中 {{ total }} 条</span>
+    </div>
+  </form>
+</div>
+{% endblock %}
